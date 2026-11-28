@@ -92,7 +92,9 @@ cd /mnt/d/SDN/labs-osgi
 bash scripts/01_build.sh
 ```
 
-脚本做四件事：下载官方 `onos-create-app` → 生成 `~/gwarp/gwarp` 骨架 → 把 `GwArpComponent.java` 塞进去并删掉模板的 `AppComponent.java` → 把 `pom.xml` 的 `onos.app.name` 强改成 `com.synx.gwarp`。
+脚本做三件事：把仓库里的 `gwarp/pom.xml` 和 `GwArpComponent.java` 复制到 `~/gwarp/gwarp` → 对齐 `onos.app.name` → `mvn clean install` 打出 `.oar`。
+
+`pom.xml` 已随仓库提交，所以 **clone 下来即可编译**，不需要先跑 `onos-create-app` 生成骨架（旧版本才需要联网拉 archetype；仓库里没有 pom 时脚本会自动回退到那条路径）。首次编译仍然要联网下载 ONOS 依赖，之后走 `~/.m2` 缓存，十几秒完成。
 
 **最后会打印 `app.xml <name>`，必须是 `com.synx.gwarp`**。不一致就别往下走——否则装进去的应用名和代码里 `registerApplication()` 对不上，REST 激活会 404。
 

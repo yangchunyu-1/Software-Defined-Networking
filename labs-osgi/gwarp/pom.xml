@@ -1,0 +1,106 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  ~ Copyright 2026 Open Networking Foundation
+  ~
+  ~ Licensed under the Apache License, Version 2.0 (the "License");
+  ~ you may not use this file except in compliance with the License.
+  ~ You may obtain a copy of the License at
+  ~
+  ~     http://www.apache.org/licenses/LICENSE-2.0
+  ~
+  ~ Unless required by applicable law or agreed to in writing, software
+  ~ distributed under the License is distributed on an "AS IS" BASIS,
+  ~ WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+  ~ See the License for the specific language governing permissions and
+  ~ limitations under the License.
+  -->
+<!--
+  gwarp：网关 ARP 代答插件（ONOS 2.7 OSGi bundle）
+
+  这个文件最初由 `onos-create-app app com.synx gwarp 1.0 com.synx.gwarp` 生成，
+  这里提交进仓库是为了让工程「clone 即可编译」，不必再联网拉 archetype。
+  两份关键部分不要随意改动：
+    <parent> onos-dependencies:2.7.0  —— 决定 ${onos.version} 与 bnd 插件版本，换版本要整包重测
+    <packaging>bundle</packaging>     —— 不是 jar，onos-maven-plugin 靠它把 .jar 打成 .oar
+-->
+<project xmlns="http://maven.apache.org/POM/4.0.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <parent>
+        <groupId>org.onosproject</groupId>
+        <artifactId>onos-dependencies</artifactId>
+        <version>2.7.0</version>
+    </parent>
+
+    <groupId>com.synx</groupId>
+    <artifactId>gwarp</artifactId>
+    <version>1.0</version>
+    <packaging>bundle</packaging>
+
+    <description>Gateway ARP Responder：为配置的网关 IP 代答 ARP 请求并拦截后续处理</description>
+    <url>https://github.com/yangchunyu-1/Software-Defined-Networking</url>
+
+    <properties>
+        <!-- onos.app.name 就是 `app activate` / REST /applications/{name} 认的标识，必须与代码里
+             coreService.registerApplication(...) 完全一致，否则装进去激活不到 -->
+        <onos.app.name>com.synx.gwarp</onos.app.name>
+        <onos.app.title>Gateway ARP Responder</onos.app.title>
+        <onos.app.origin>SYNX</onos.app.origin>
+        <onos.app.category>default</onos.app.category>
+        <onos.app.url>http://onosproject.org</onos.app.url>
+        <onos.app.readme>Answers ARP requests for configured gateway IPs and blocks further processing.</onos.app.readme>
+    </properties>
+
+    <dependencies>
+        <!-- 三个都是 provided：ONOS 运行时已经提供，打进 OAR 会让 bundle 类加载冲突 -->
+        <dependency>
+            <groupId>org.onosproject</groupId>
+            <artifactId>onos-api</artifactId>
+            <version>${onos.version}</version>
+            <scope>provided</scope>
+        </dependency>
+
+        <dependency>
+            <groupId>org.onosproject</groupId>
+            <artifactId>onlab-osgi</artifactId>
+            <version>${onos.version}</version>
+            <scope>provided</scope>
+        </dependency>
+
+        <!-- onlab-misc 提供 org.onlab.packet.{Ethernet,ARP,Ip4Address,MacAddress} -->
+        <dependency>
+            <groupId>org.onosproject</groupId>
+            <artifactId>onlab-misc</artifactId>
+            <version>${onos.version}</version>
+            <scope>provided</scope>
+        </dependency>
+
+        <dependency>
+            <groupId>org.onosproject</groupId>
+            <artifactId>onos-api</artifactId>
+            <version>${onos.version}</version>
+            <scope>test</scope>
+            <classifier>tests</classifier>
+        </dependency>
+    </dependencies>
+
+    <build>
+        <plugins>
+            <!-- 负责把 .jar 打成 .oar 并在其中写入 app.xml -->
+            <plugin>
+                <groupId>org.onosproject</groupId>
+                <artifactId>onos-maven-plugin</artifactId>
+            </plugin>
+
+            <!-- 模板默认开着 checkstyle，学习用工程不约束行宽，直接跳过 -->
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-checkstyle-plugin</artifactId>
+                <configuration>
+                    <skip>true</skip>
+                </configuration>
+            </plugin>
+        </plugins>
+    </build>
+
+</project>

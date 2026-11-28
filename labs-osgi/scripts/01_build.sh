@@ -9,15 +9,28 @@ echo "== 1/5 准备工程目录：$WORK"
 mkdir -p "$WORK"
 cd "$WORK"
 
-if [ ! -d "$WORK/gwarp" ]; then
+VENDORED_POM="$PROJ/gwarp/pom.xml"
+
+if [ -d "$WORK/gwarp" ]; then
+  echo "== 2/5 工程已存在，跳过生成（要重来就 rm -rf $WORK/gwarp）"
+  # 仓库里带了 pom 时，提醒一下两边可能不同步，避免"改了仓库 pom 却没生效"的困惑
+  if [ -f "$VENDORED_POM" ] && ! cmp -s "$VENDORED_POM" "$WORK/gwarp/pom.xml"; then
+    echo "   注意：$WORK/gwarp/pom.xml 与仓库里的 pom.xml 不一致，本次用的是前者"
+    echo "        想让仓库版本生效：rm -rf $WORK/gwarp 后重跑本脚本"
+  fi
+elif [ -f "$VENDORED_POM" ]; then
+  # 首选路径：直接拿仓库内的 pom，不联网、不依赖 onos-create-app，clone 即可编译
+  echo "== 2/5 使用仓库内 $VENDORED_POM 构造工程（免 archetype）"
+  mkdir -p "$WORK/gwarp/src/main/java/com/synx/gwarp"
+  cp "$VENDORED_POM" "$WORK/gwarp/pom.xml"
+else
+  echo "== 2/5 仓库里没有 pom.xml，回退到 onos-create-app 生成骨架"
   if [ ! -x "$WORK/onos-create-app" ]; then
-    echo "== 2/5 下载 onos-create-app（ONOS 官方脚手架脚本）"
     curl -fsSL -o onos-create-app \
       "https://raw.githubusercontent.com/opennetworkinglab/onos/onos-2.7/tools/dev/bin/onos-create-app" \
       || { echo "下载失败，检查网络或代理"; exit 1; }
     chmod +x onos-create-app
   fi
-  echo "== 2/5 生成 app 骨架（groupId=com.synx artifactId=gwarp package=com.synx.gwarp）"
   # -B 是 maven 的 batch 模式，避免 archetype 交互式确认
   ./onos-create-app app com.synx gwarp 1.0 com.synx.gwarp -B \
     || { echo; echo "脚手架失败。手工替代命令："; \
@@ -25,8 +38,6 @@ if [ ! -d "$WORK/gwarp" ]; then
          echo "    -DarchetypeArtifactId=onos-app-archetype -DarchetypeVersion=2.7.0 \\"; \
          echo "    -DgroupId=com.synx -DartifactId=gwarp -Dversion=1.0 -Dpackage=com.synx.gwarp"; \
          exit 1; }
-else
-  echo "== 2/5 工程已存在，跳过生成（要重来就 rm -rf $WORK/gwarp）"
 fi
 
 cd "$WORK/gwarp"
