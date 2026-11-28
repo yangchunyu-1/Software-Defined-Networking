@@ -7,13 +7,13 @@
 
 ## 0. 先看结论：你要交的东西只有 5 项
 
-| 编号 | 实验 | 你要证明的那句话 | 证据 | 判据（怎么算过） |
+| 编号 | 实验 | 你要证明的那句话 | 证据（落在 `~/sdn-evidence/`） | 判据（怎么算过） |
 |---|---|---|---|---|
-| **P1** | 打出 `.oar` 并装进 ONOS | 插件是独立 bundle，热插拔，不动 ONOS 源码 | `S4-a` `S4-b` | `GET /applications/com.synx.gwarp` 是 `ACTIVE`；`onos> apps -s` 里能看到 |
-| **E4-1a** | `tier=0` 代答网关 ARP | 我的处理器**第一个**看到包，答完 `block()`，后面的 fwd 没机会泛洪 | `S4-c` | h1 收到 reply 且 `sender=00:00:00:00:00:fa`；**h2 侧 0 条** ARP 请求 |
-| **E4-1b** | `tier=3` 对照 | 优先级一降，同一个包就**必然**先被 fwd 泛洪 | 同一份抓包 | h2 侧 **≥1 条** ARP 请求；h1 仍收到 reply |
-| **E4-2** | 正交性 | 网关 IP 归我答、同网段主机 IP 归 proxyarp 答，互不覆盖 | 两组抓包 | 两组 `sender MAC` 不同（`…:fa` vs `…:02`）；两组里 h2 都**没收到**请求 |
-| **S4-f** | 连续重装两次 | `@Deactivate` 真的 `removeProcessor` + `cancelPackets` 了 | 日志实例 id | 每轮发包只出现**1 个** id；停用后 `priority=60000` 规则归零 |
+| **P1** | 打出 `.oar` 并装进 ONOS | 插件是独立 bundle，热插拔，不动 ONOS 源码 | `GET /applications/com.synx.gwarp` 的输出 | 返回 `state=ACTIVE`；`onos> apps -s` 里能看到 |
+| **E4-1a** | `tier=0` 代答网关 ARP | 我的处理器**第一个**看到包，答完 `block()`，后面的 fwd 没机会泛洪 | `tier0_logs.txt` + `tier0_h2.pcap` | h1 收到 reply 且 `sender=00:00:00:00:00:fa`；**h2 侧 0 条** ARP 请求 |
+| **E4-1b** | `tier=3` 对照 | 优先级一降，同一个包就**必然**先被 fwd 泛洪 | `tier3_logs.txt` + `tier3_h2.pcap` | h2 侧 **≥1 条** ARP 请求；h1 仍收到 reply |
+| **E4-2** | 正交性 | 网关 IP 归我答、同网段主机 IP 归 proxyarp 答，互不覆盖 | `orth_gw_*` 与 `orth_host_*` 两对文件 | 两组 `sender MAC` 不同（`…:fa` vs `…:02`）；两组里 h2 都**没收到**请求 |
+| **S4-f** | 连续重装两次 | `@Deactivate` 真的 `removeProcessor` + `cancelPackets` 了 | `delta_life_a/b/c.txt` | 每轮发包只出现**1 个** id；停用后 `priority=60000` 规则归零 |
 
 一句话逻辑：**E4-1 证明「位置能抢」，E4-2 证明「职责不重」，S4-f 证明「卸载不留垃圾」。**
 
@@ -132,7 +132,7 @@ bash scripts/10_e41.sh
 E4-1：PASS 5 / FAIL 0
 ```
 
-对应截图：`S4-a`（应用 ACTIVE）、`S4-c`（日志里 `blocked=true isHandled=true`）。
+判定依据：`tier0_h2.pcap` 为空、`tier3_h2.pcap` 至少 1 条 ARP 请求，两条同时成立才记 PASS。
 
 ### 第 6 步 · 采集 E4-2（正交性）
 
@@ -175,7 +175,7 @@ orth_host_*             组 B（同网段主机 IP）
 delta_life_a/b/c.txt    重装后每轮的日志增量（用来看实例 id）
 ```
 
-截图按问题树的编号存：`S4a_app_activate.png`、`S4b_karaf_apps.png`、`S4c_processor_trace.png`、`S4f_no_duplicate_processor.png`。
+以上文件全部由脚本自动落盘，**不要手工改名**——判据脚本是按这些名字读的。
 
 ---
 
@@ -202,7 +202,7 @@ delta_life_a/b/c.txt    重装后每轮的日志增量（用来看实例 id）
 
 ---
 
-## 6. 实测进度（2026-11-26 实测，别把没跑的当跑过）
+## 6. 实测进度（2026-11-28 实测，别把没跑的当跑过）
 
 **已跑通，有产物有日志：**
 
@@ -213,13 +213,13 @@ delta_life_a/b/c.txt    重装后每轮的日志增量（用来看实例 id）
 | 安装 | `POST /applications?activate=true` → 200，2 秒内 `state=ACTIVE` |
 | 组件激活 | 日志 `[GwArp][d150210a] ACTIVE appId={id=177, name=com.synx.gwarp} punt=eth_type=0x0806/priority=60000 processor=director(0) gatewayIps=[10.0.0.254, 10.0.1.254]` |
 
-**还没跑通，一条数据面证据都没有**（11-26 之后 Docker Desktop 没再启动，Mininet 那一步没执行）：
+**还没跑通，一条数据面证据都没有**（Mininet 那一步还没执行）：
 
 - 交换机上线后 `priority=60000` 的 punt 规则是否真的到位
 - `arping 10.0.0.254` 是否真的被本插件代答
 - `block()` 之后 h2 是否真的收不到请求
 - tier=0 / tier=3 的对照、E4-2 正交性、重装唯一性
 
-跑之前先看第 7 节的取图清单，跑的时候顺手截，别等跑完再补——ARP 是瞬时行为，窗口过去了就只能重跑。
+跑的时候证据会自动落到 `~/sdn-evidence/`，别等跑完再补——ARP 是瞬时行为，窗口过去了就只能重跑。
 
 **不要为了凑 PASS 改判据**：`10_e41.sh` 里 `q0 -eq 0` 和 `q3 -ge 1` 是一对，缺任何一边这个实验就没证明力，宁可如实标"未复现"。

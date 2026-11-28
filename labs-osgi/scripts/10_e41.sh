@@ -88,5 +88,5 @@ fi
 echo
 echo "----------------------------------------------"
 printf "E4-1：PASS %d / FAIL %d\n" "$PASS" "$FAIL"
-[ "$FAIL" -eq 0 ] && echo "证据齐了。截图对应 S4-a(应用状态) / S4-b(karaf apps) / S4-c(日志)" || echo "按上面 FAIL 行的提示逐条修"
+[ "$FAIL" -eq 0 ] && echo "证据齐了，全部落在 $EVID/" || echo "按上面 FAIL 行的提示逐条修"
 exit $([ "$FAIL" -eq 0 ] && echo 0 || echo 1)
