@@ -28,6 +28,11 @@ Software-Defined-Networking/
 │   ├── 实验指导 - 基于OpenFlow协议流表、组表的软件定义网络数据转发.docx
 │   ├── 实验指导 - 基于Wireshark的SDN南向协议OpenFlow通信分析.docx
 │   └── 实验指导 - 面向ONOS北向接口的应用平面服务编程与接口封装.docx
+├── labs-osgi/           ← OSGi 插件实验包（答辩 L4：部署 / 交互 / 生命周期）
+│   ├── README.md            实验清单 + 7 步操作 + 判据 + 排错表
+│   ├── gwarp/               网关 ARP 代答插件源码（Maven 工程由脚本生成）
+│   ├── scripts/             体检 / 构建 / 部署 / E4-1 / E4-2 / 生命周期
+│   └── docs/截图清单.md      答辩与 PPT 的 8 张取图位
 └── brain/               ← 代码根，所有 python 都在这
     ├── config.py            常量（唯一一处）
     ├── onos_async.py        唯一 REST 客户端（aiohttp）
