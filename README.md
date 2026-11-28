@@ -3,7 +3,7 @@
 跑在 **ONOS 2.7.0** 之上的应用平面程序：周期性通过北向 REST 拉取拓扑 → 建成字典邻接表 → 两轮比对出变化
 → Dijkstra 算最短路 → 把 OpenFlow 流表 POST 回数据平面 → 拓扑变了自动重算受影响路径。
 
-> **状态：开发中。** 进度看闸门表 [`docs/03`](docs/03_三人分工与开发计划.md)。
+> **状态：开发中。** 进度参考闸门表 [`docs/03`](docs/03_三人分工与开发计划.md)。
 > 启动与自检命令已可用（`brain/run.sh`），各闸门是否达成以 `docs/03` 的勾选状态为准。
 
 ---
@@ -20,7 +20,7 @@ Software-Defined-Networking/
 │   ├── 03_三人分工与开发计划.md     ★ N0–N7 闸门 + 十条硬口径
 │   ├── 04_范围与需求冻结.md         ★ 做什么 / 不做什么 / 怎么算做完
 │   └── 05_异步协作约定.md           ★ 节奏 / 分支与 PR / 契约测试
-├── labs/                ← 实验指导书（docx 原件）
+├── labs/                ← 实验指导书
 │   ├── 实验指导 - 传统网络二层交换与软件定义网络数据转发分析对比.docx
 │   ├── 实验指导 - 基于OVS与Mininet的软件定义网络数据平面仿真基础.docx
 │   ├── 实验指导 - 基于ONOS的软件定义网络数据平面配置管理.docx
@@ -37,8 +37,8 @@ Software-Defined-Networking/
     ├── delay.py             链路时延表（S2，默认不参与选路）
     ├── group.py             组表（ovs-ofctl）
     ├── main.py              Sanic 服务 / 路由 / 轮询挂载
-    ├── static/index.html    拓扑可视化（零 CDN、零框架）
-    ├── samples/             真实 ONOS 响应（只能是真的，不许手编）
+    ├── static/index.html    拓扑可视化
+    ├── samples/             真实 ONOS 响应
     ├── tests/               契约测试（每人为自己的模块写一份）
     │   └── fixtures/        手写样本，结构照 docs/02 第 4 节
     ├── tools/
