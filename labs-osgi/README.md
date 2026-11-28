@@ -19,21 +19,20 @@
 
 ---
 
-## 1. 你现在的位置（本机实测，不是猜的）
-
-已探明：
+## 1. 环境状态（2026-11-28 实测）
 
 | 项 | 状态 | 说明 |
 |---|---|---|
-| WSL `Ubuntu-24.04` | 有 | Mininet `mn`、`ovs-vsctl`、`python3` 都在 |
-| JDK / Maven | **缺** | `java`、`mvn` 都没有；Windows 侧只有 JDK 25，ONOS 2.7 要 **11** |
-| `sudo` | 需要密码 | 我无法代输，装包这一步必须你执行 |
-| Docker Desktop | **没启动** | 所以 ONOS 现在没有实例在跑 |
-| `~/onos-apps` | 只有 Python REST 脚本 | **没有任何 OSGi 插件工程**，所以 P1 是从零开始 |
+| WSL `Ubuntu-24.04` | 已就绪 | Mininet `mn`、`ovs-vsctl`、`python3` 都在 |
+| JDK / Maven | 已装 | `openjdk-11.0.31` + `maven 3.9.9`；必须是 **11**，17 以上 bnd 会报 class version |
+| Docker Desktop | 已启动 | `onosproject/onos:2.7.0` 容器在跑，8181 / 6653 / 8101 已映射 |
+| 插件编译 | 已验证 | `gwarp-1.0.oar` 可产出，`app.xml name=com.synx.gwarp` 校验通过 |
+| 插件安装 | 已验证 | REST 装入后 `state=ACTIVE`，日志有 `[GwArp][实例id] ACTIVE ... director(0)` |
+| 数据面 | **未验证** | 交换机上线后的 punt 规则、代答、block、tier 对照都没跑过 |
 
-所以顺序是死的：**补 JDK11+Maven → 起 ONOS → 生成骨架编出 .oar → 装进去 → 采集证据**。
+**换一台机器或重装 WSL 后**，前四项会归零，按第 2 节从第 1 步走一遍即可；仓库里已带 `pom.xml`，不需要再联网拉 archetype。
 
-跑一条命令就能看到同样的结论：
+跑一条命令就能看到当前缺什么：
 
 ```bash
 cd /mnt/d/SDN/labs-osgi
@@ -46,7 +45,9 @@ bash scripts/00_check_env.sh
 
 以下全部在 **WSL 的 Ubuntu-24.04** 里执行，不要用 Windows 的 PowerShell。
 
-### 第 1 步 · 补编译链（需要你输一次密码）
+### 第 1 步 · 补编译链（本机已完成，换机器才需要）
+
+> 当前这台已装好 JDK 11 + Maven 3.9.9，可跳过本步直接到第 3 步。以下是新环境的做法。
 
 ```bash
 sudo apt update
