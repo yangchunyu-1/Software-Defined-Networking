@@ -63,20 +63,53 @@ echo "  本轮实例 id: ${c_ids:-无}"
 
 echo
 echo "== 停用后 punt 规则是否撤销"
-bash -c 'source "$1"; c=$(docker ps --format "{{.Names}}" 2>/dev/null | grep -i onos | head -1); \
-         [ -n "$c" ] && docker logs --tail 60 "$c" 2>&1 | grep -a GwArp | tail -5' _ "$HERE/env.sh" || true
-curl -s --noproxy "*" -m 30 "${AUTH[@]}" -X DELETE "$REST/applications/$APP_NAME" -o /dev/null -w '  DELETE -> %{http_code}\n'
-sleep 3
-DEV=$(curl -s --noproxy "*" -m 5 "${AUTH[@]}" "$REST/devices" | python3 -c 'import sys,json;d=json.load(sys.stdin);ds=d.get("devices",[]);print(ds[0]["id"] if ds else "")')
+# 坑：punt 规则归属 org.onosproject.core（不是本应用的 appId），ONOS 只对**在线设备**
+# 下发删除；拓扑一停，规则必然留在 flow store 里。所以先起一个保持 50 秒的拓扑。
+count60000() {
+  curl -s --noproxy "*" -m 10 "${AUTH[@]}" "$REST/flows" 2>/dev/null \
+    | python3 -c 'import sys,json
+try:
+    d=json.load(sys.stdin)
+except Exception:
+    print(-1); raise SystemExit
+print(sum(1 for f in d.get("flows",[]) if f.get("priority")==60000))'
+}
+
+sudo python3 "$HERE/topo_e4.py" --tag hold --target "$GW_IP" \
+    --ctrl "$ONOS_HOST" --ofport "$ONOS_OF_PORT" --restport "$ONOS_REST_PORT" \
+    --user "$ONOS_USER" --pwd "$ONOS_PASS" --evid "$EVID" --hold 50 >/dev/null 2>&1 &
+TOPO_PID=$!
+
+DEV=""
+for _ in $(seq 1 25); do
+  sleep 1
+  DEV=$(curl -s --noproxy "*" -m 5 "${AUTH[@]}" "$REST/devices" 2>/dev/null \
+        | python3 -c 'import sys,json
+try:
+    d=json.load(sys.stdin)
+except Exception:
+    raise SystemExit
+for x in d.get("devices",[]):
+    if x.get("available"):
+        print(x["id"]); break' 2>/dev/null)
+  [ -n "$DEV" ] && break
+done
+
 if [ -n "$DEV" ]; then
-  left=$(curl -s --noproxy "*" -m 10 "${AUTH[@]}" "$REST/flows/$DEV" \
-    | python3 -c 'import sys,json;d=json.load(sys.stdin);print(sum(1 for f in d.get("flows",[]) if f.get("priority")==60000))')
-  echo "  停用后 priority=60000 的规则还有 $left 条"
+  echo "  设备在线: $DEV"
+  echo "  停用前 priority=60000 规则数: $(count60000)"
+  curl -s --noproxy "*" -m 30 "${AUTH[@]}" -X DELETE "$REST/applications/$APP_NAME" -o /dev/null -w '  DELETE -> %{http_code}\n'
+  sleep 4
+  left=$(count60000)
+  echo "  停用后 priority=60000 规则数: $left"
   [ "$left" -eq 0 ] && ok "cancelPackets 生效：我们的 punt 规则已随应用停用撤掉" \
                     || ng "停用后仍有 $left 条 60000 规则残留（cancelPackets 没生效）"
 else
-  echo "  （当前没有交换机在线，跳过 rules 校验；有拓扑时重跑这一段）"
+  ng "等不到交换机在线，这条判据必须有设备在线才能验证"
 fi
+
+sudo pkill -f "topo_e4.py --tag hold" 2>/dev/null
+wait $TOPO_PID 2>/dev/null
 
 echo
 echo "== 恢复：重新装回来"
