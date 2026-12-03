@@ -46,6 +46,9 @@ def main():
     ap.add_argument('--evid', default=os.path.expanduser('~/sdn-evidence'))
     ap.add_argument('--count', type=int, default=3)
     ap.add_argument('--warm', type=int, default=3, help='预热次数，让 h2 进 host store')
+    ap.add_argument('--hold', type=int, default=0,
+                    help='发包后保持拓扑的秒数；0=立即销毁。设备离线时 ONOS 无法撤销 punt 规则，'
+                         '故验证“停用后规则是否撤掉”必须配合本参数')
     args = ap.parse_args()
 
     # 实验机通常配了 http_proxy，urllib 会把 127.0.0.1 也交给代理（表现为 502），强制直连
@@ -117,6 +120,12 @@ def main():
         print("   [topo] 证据目录: %s" % args.evid)
         print("--- arping 输出 ---")
         print(out)
+
+        if args.hold:
+            # 保持拓扑存活，供外部（如 12_lifecycle.sh）在设备在线时检查流表撤销
+            print("   [topo] 保持拓扑 %d 秒（外部可在此期间检查流表）" % args.hold)
+            sys.stdout.flush()
+            time.sleep(args.hold)
     finally:
         net.stop()
 
