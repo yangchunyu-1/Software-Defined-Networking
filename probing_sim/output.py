@@ -8,14 +8,71 @@
 
 from __future__ import annotations
 
+import __future__
+from pathlib import Path
+import sys
+import types
+
+from . import topology as _topology
 from .models import (
+    CONTROL_NODE,
     DelaySolveResult,
     EdgeKey,
     GroundTruthNetwork,
     ProbePlan,
     RTTMeasurement,
     TopologyGraph,
+    normalize_edge,
+    switch_sort_key,
 )
+
+_CATEGORY_LABELS: dict[str, str] = {
+    "control_calibration": "控制信道标定包",
+    "tree_branch": "BFS 树边往返包",
+    "fundamental_cycle": "非树边基本环路包",
+}
+
+
+def _load_brain_dijkstra():
+    """加载已有应用平面 brain/path.py 中的 dijkstra 函数。
+
+    兼容说明：
+    1. 支持从仓库根目录或任意子目录以包形式运行（自动定位仓库根目录）；
+    2. brain/path.py 使用了 Python 3.10+ 的 `dict | None` 注解但未声明
+       `from __future__ import annotations`；在不修改 brain/path.py 任何一行代码的前提下，
+       当运行环境为 Python 3.9 时自动启用 annotations 编译标志加载原文件。
+    """
+    repo_root = Path(__file__).resolve().parent.parent
+    repo_root_str = str(repo_root)
+    if repo_root_str not in sys.path:
+        sys.path.insert(0, repo_root_str)
+
+    try:
+        from brain.path import dijkstra
+        return dijkstra
+    except TypeError:
+        path_py = repo_root / "brain" / "path.py"
+        source = path_py.read_text(encoding="utf-8")
+        code = compile(
+            source,
+            str(path_py),
+            "exec",
+            flags=__future__.annotations.compiler_flag,
+            dont_inherit=True,
+        )
+        module = types.ModuleType("brain.path")
+        module.__file__ = str(path_py)
+        exec(code, module.__dict__)
+        sys.modules["brain.path"] = module
+        return module.dijkstra
+
+
+def _normalize_delay_map(delay_map: dict[EdgeKey, float]) -> dict[EdgeKey, float]:
+    """将时延字典的边键统一归一化，确保无向边查询方向无关。"""
+    return {
+        normalize_edge(u, v): float(delay)
+        for (u, v), delay in delay_map.items()
+    }
 
 
 def format_probing_report(
@@ -34,23 +91,135 @@ def format_probing_report(
         result:       乙反解出的全网链路时延结果。
         ground_truth: 可选底层真值；仅在校验模式（--verify）下传入，用来展示误差对比。
     """
-    # TODO(丙) 步骤 1：拼接【拓扑概览】区块
-    #   - 交换机数量与范围（例如 15 台：S1 ~ S15）；
-    #   - 随机生成的无向链路总数 M 与随机种子信息；
-    #   - 本次随机选中的 ONOS 接入交换机 Sc。
-    # TODO(丙) 步骤 2：拼接【输出一：发包总数与编号】区块
-    #   - 打印总共发送的 Packet-Out 探测包总数 plan.total_packets；
-    #   - 按 packet_id 依次列出 Packet 1 ~ Packet K 及其类型说明（标定包/树边包/环路包）。
-    # TODO(丙) 步骤 3：拼接【输出二：每条探测路径与实测 RTT】区块
-    #   - 按 packet_id 升序对齐 plan.packets 与 measurements；
-    #   - 每行格式示例：Packet 1: ONOS -> S3 -> ONOS    RTT1 = 2.410 ms。
-    # TODO(丙) 步骤 4：拼接【输出三：全网单条链路时延解算结果】区块
-    #   - 先打印控制信道估算值 ctrl_delay(ONOS, Sc)、矩阵秩 rank/num_unknowns 与最大残差；
-    #   - 再按 (switch_sort_key(u), switch_sort_key(v)) 顺序逐行打印：
-    #     link_delay(S1, S2) = 5.123 ms；
-    #   - 若传入 ground_truth，在同行追加真值与绝对误差 |解算值 - 真值|，方便现场证明算法正确性。
-    # TODO(丙) 步骤 5：用 "\n".join(lines) 返回完整字符串。
-    raise NotImplementedError("TODO(丙): 实现 format_probing_report")
+    meas_by_id: dict[int, RTTMeasurement] = {}
+    for meas in measurements:
+        if meas.packet_id in meas_by_id:
+            raise ValueError(f"Duplicate RTTMeasurement packet_id: {meas.packet_id}")
+        meas_by_id[meas.packet_id] = meas
+
+    ordered_packets = sorted(plan.packets, key=lambda pkt: pkt.packet_id)
+    for pkt in ordered_packets:
+        if pkt.packet_id not in meas_by_id:
+            raise ValueError(f"Missing RTTMeasurement for Packet {pkt.packet_id}")
+
+    ordered_switches = sorted(topology.switches, key=switch_sort_key)
+    ordered_edges = sorted(
+        (normalize_edge(u, v) for u, v in topology.edges),
+        key=lambda edge: (switch_sort_key(edge[0]), switch_sort_key(edge[1])),
+    )
+    est_delays = _normalize_delay_map(result.estimated_link_delays_ms)
+    true_delays = (
+        _normalize_delay_map(ground_truth.true_link_delays_ms)
+        if ground_truth is not None
+        else None
+    )
+
+    if ordered_switches:
+        switch_span = f"{len(ordered_switches)} 台 ({ordered_switches[0]} ~ {ordered_switches[-1]})"
+    else:
+        switch_span = "0 台"
+    seed_desc = "None (动态随机生成)" if topology.seed is None else str(topology.seed)
+
+    calib_count = sum(1 for p in ordered_packets if p.category == "control_calibration")
+    tree_count = sum(1 for p in ordered_packets if p.category == "tree_branch")
+    cycle_count = sum(1 for p in ordered_packets if p.category == "fundamental_cycle")
+
+    lines: list[str] = []
+    sep_major = "=" * 78
+    sep_minor = "-" * 78
+
+    # 步骤 1：【拓扑概览】区块
+    lines.append(sep_major)
+    lines.append("SDN 控制器主动发包 (Packet-Out) 链路时延测量报告")
+    lines.append(sep_major)
+    lines.append("【拓扑概览】")
+    lines.append(f"  交换机规模        : {switch_span}")
+    lines.append(f"  无向物理链路总数  : M = {len(ordered_edges)} 条")
+    lines.append(f"  ONOS 单点接入位置 : Sc = {topology.controller_switch}")
+    lines.append(f"  随机种子 (seed)   : {seed_desc}")
+    lines.append("")
+
+    # 步骤 2：【输出一：发包总数与编号】区块
+    lines.append(sep_minor)
+    lines.append("【输出一：发包总数与编号】")
+    lines.append(
+        f"  主动探测发包总数  : K = {plan.total_packets} 个 "
+        f"(标定包 {calib_count} + 树边包 {tree_count} + 环路包 {cycle_count})"
+    )
+    for pkt in ordered_packets:
+        label = _CATEGORY_LABELS.get(pkt.category, pkt.category)
+        if pkt.target_edge is None:
+            target_desc = f"{CONTROL_NODE} <-> {plan.controller_switch}"
+        else:
+            norm_target = normalize_edge(pkt.target_edge[0], pkt.target_edge[1])
+            target_desc = f"({norm_target[0]}, {norm_target[1]})"
+        lines.append(f"  Packet {pkt.packet_id}: [{label}] 目标 = {target_desc}")
+    lines.append("")
+
+    # 步骤 3：【输出二：每条探测路径与实测 RTT】区块
+    lines.append(sep_minor)
+    lines.append("【输出二：每条探测路径与实测 RTT】")
+    for pkt in ordered_packets:
+        meas = meas_by_id[pkt.packet_id]
+        path_str = " -> ".join(pkt.path)
+        lines.append(
+            f"  Packet {pkt.packet_id}: {path_str}    "
+            f"RTT{pkt.packet_id} = {meas.rtt_ms:.3f} ms"
+        )
+    lines.append("")
+
+    # 步骤 4：【输出三：全网单条链路时延解算结果】区块
+    lines.append(sep_minor)
+    lines.append("【输出三：全网单条链路时延解算结果】")
+    rank_state = (
+        "满秩唯一可解"
+        if result.matrix_rank == result.num_unknowns
+        else "秩亏（欠定）"
+    )
+    lines.append(
+        f"  方程组满秩校验    : rank = {result.matrix_rank} / {result.num_unknowns} ({rank_state})"
+    )
+    lines.append(f"  最大方程残差      : max_residual = {result.max_residual_ms:.6f} ms")
+
+    ctrl_line = (
+        f"  ctrl_delay({CONTROL_NODE}, {topology.controller_switch}) = "
+        f"{result.estimated_ctrl_delay_ms:.3f} ms"
+    )
+    if ground_truth is not None:
+        ctrl_err = abs(result.estimated_ctrl_delay_ms - ground_truth.true_ctrl_delay_ms)
+        ctrl_line += (
+            f"    | 真值 = {ground_truth.true_ctrl_delay_ms:.3f} ms "
+            f"| 绝对误差 = {ctrl_err:.6f} ms"
+        )
+    lines.append(ctrl_line)
+    lines.append("")
+
+    abs_errors: list[float] = []
+    for edge in ordered_edges:
+        if edge not in est_delays:
+            raise KeyError(f"Missing estimated delay for edge {edge}")
+        est_val = est_delays[edge]
+        line = f"  link_delay({edge[0]}, {edge[1]}) = {est_val:.3f} ms"
+        if true_delays is not None:
+            if edge not in true_delays:
+                raise KeyError(f"Missing ground-truth delay for edge {edge}")
+            true_val = true_delays[edge]
+            err = abs(est_val - true_val)
+            abs_errors.append(err)
+            line += f"    | 真值 = {true_val:.3f} ms | 绝对误差 = {err:.6f} ms"
+        lines.append(line)
+
+    if abs_errors:
+        max_err = max(abs_errors)
+        mean_err = sum(abs_errors) / len(abs_errors)
+        lines.append("")
+        lines.append(
+            f"  [误差校验汇总] 链路最大绝对误差 = {max_err:.6f} ms | "
+            f"平均绝对误差 = {mean_err:.6f} ms"
+        )
+
+    lines.append(sep_major)
+    return "\n".join(lines)
 
 
 def compare_hop_vs_delay_routing(
@@ -71,14 +240,45 @@ def compare_hop_vs_delay_routing(
             "delay_route_delay_ms": float,
         }
     """
-    # TODO(丙) 步骤 1：导入甲的 export_to_brain_graph 与已有应用平面的 brain.path.dijkstra
-    #   - 注意兼容包运行方式，避免直接硬编码本机路径。
-    # TODO(丙) 步骤 2：分别构造两张兼容 brain 的带权有向图：
-    #   - hop_graph = export_to_brain_graph(topology, None)          （边权重恒为 1.0）
-    #   - delay_graph = export_to_brain_graph(topology, estimated_delays_ms)（边权重为解算时延）
-    # TODO(丙) 步骤 3：分别调用 dijkstra(hop_graph, src_switch, dst_switch)
-    #   与 dijkstra(delay_graph, src_switch, dst_switch)；若任一返回 None 则抛出 ValueError。
-    # TODO(丙) 步骤 4：按 estimated_delays_ms 计算 hop_route 的真实总时延 hop_route_delay_ms，
-    #   与 delay_route 的总时延 delay_route_delay_ms（可直接取 delay_res["cost"]）。
-    # TODO(丙) 步骤 5：按文档约定的 6 个键名返回结果字典。
-    raise NotImplementedError("TODO(丙): 实现 compare_hop_vs_delay_routing")
+    dijkstra = _load_brain_dijkstra()
+    normalized_delays = _normalize_delay_map(estimated_delays_ms)
+
+    hop_graph = _topology.export_to_brain_graph(topology, None)
+    delay_graph = _topology.export_to_brain_graph(topology, normalized_delays)
+
+    if src_switch not in hop_graph or dst_switch not in hop_graph:
+        raise ValueError(
+            f"Switch endpoint not found in exported hop graph: ({src_switch!r}, {dst_switch!r})"
+        )
+    if src_switch not in delay_graph or dst_switch not in delay_graph:
+        raise ValueError(
+            f"Switch endpoint not found in exported delay graph: ({src_switch!r}, {dst_switch!r})"
+        )
+
+    hop_res = dijkstra(hop_graph, src_switch, dst_switch)
+    delay_res = dijkstra(delay_graph, src_switch, dst_switch)
+    if hop_res is None or delay_res is None:
+        raise ValueError(
+            f"No reachable route between {src_switch} and {dst_switch}"
+        )
+
+    hop_route = list(hop_res["path"])
+    delay_route = list(delay_res["path"])
+
+    hop_route_delay_ms = 0.0
+    for idx in range(len(hop_route) - 1):
+        edge = normalize_edge(hop_route[idx], hop_route[idx + 1])
+        if edge not in normalized_delays:
+            raise KeyError(f"Missing estimated delay for route hop {edge}")
+        hop_route_delay_ms += normalized_delays[edge]
+
+    delay_route_delay_ms = float(delay_res["cost"])
+
+    return {
+        "src": src_switch,
+        "dst": dst_switch,
+        "hop_route": hop_route,
+        "hop_route_delay_ms": float(hop_route_delay_ms),
+        "delay_route": delay_route,
+        "delay_route_delay_ms": delay_route_delay_ms,
+    }
