@@ -288,3 +288,31 @@ curl -s --noproxy '*' -u karaf:karaf http://127.0.0.1:8181/onos/v1/flows | pytho
 printf "log:tail\n" | docker exec -i onos ... | grep DEMAND-SENT
 # 3) 大脑侧应出现 source=auto 的 /api/route 请求，随后 /flows 多出 priority=40000 的一对
 ```
+
+
+---
+
+## 8. 主动发包链路时延测量拓展（真机 Mininet + ONOS 2.7.0 实测）
+
+为支持在真实 Mininet + ONOS 环境直接完成「15 台随机连通交换机主动发包（`Packet-Out`）链路时延测量」，插件在同一 bundle（`com.synx.gwarp`）中新增了与 ARP（`0x0806`）、IPv4（`0x0800`）完全正交的第三条职责 `ProbeMeasurer`（实验以太网类型 `0x88b5`）：
+
+1. **职责正交**：单一 `InternalPacketProcessor` 在入口第一行记录 `System.nanoTime()`，按 `EtherType` 分流 `0x88b5` / `0x0806` / `0x0800`，探测帧在匹配 `SYNX` 魔数后立即调用 `context.block()`，绝不触发泛洪或干扰网关 ARP 代答与首包需求上报。
+2. **真机 OpenFlow 1.3 数据面机制**：
+   - 从 `DeviceService` 与 `LinkService` 读取在线交换机与双向 `ACTIVE` 链路（保留真实物理端口号 `sport/dport`）；
+   - 随机（或按参数）选定单点探测进出交换机 `Sc`，按 **BFS 生成树 + 基本环路** 构造 `K = M + 1` 条满秩探测路径；
+   - 批量预装临时探测流表（`priority=55000`，树叶原路折返显式使用 OpenFlow 保留虚端口 `PortNumber.IN_PORT`，标定包使用 `PortNumber.TABLE` -> `punt()`），探测完成后在 `finally` 中同步清空（`0` 残留）；
+   - 执行 1 轮 OVS 内核快径（megaflow）预热 + `rounds` 轮计时采样取中位数，经法方程 $(A^T A)\mathbf{x} = A^T \mathbf{r}$ 解算全网单跳时延并输出真实端口带权图 `brainGraph`。
+3. **北向 REST 接口（挂载于 `/onos/gwarp/*`，端口 `8181`）**：
+   - `GET  /onos/gwarp/status`：插件实例状态与最近一次探测摘要
+   - `POST /onos/gwarp/probe/run`：触发真机主动探测并返回解算 JSON（可选参数 `controllerSwitch`、`seed`、`rounds`、`timeoutMs`）
+   - `GET  /onos/gwarp/probe/delays`：供应用平面 `brain/` 拉取最新链路时延与真实端口带权图 `brainGraph`
+   - `GET  /onos/gwarp/probe/report`：直接返回答辩三段式纯文本报告
+4. **一键真机验收命令（WSL 内执行）**：
+   ```bash
+   cd /mnt/d/SDN/labs-osgi
+   bash scripts/01_build.sh
+   bash scripts/02_deploy.sh
+   SWITCHES=15 SEED=2026 ROUNDS=5 bash scripts/13_probe_delay.sh
+   ```
+   **2026-12-13 实测结果（15 台 OVS 交换机、25 条 `TCLink` 物理链路、26 个探测包）**：
+   矩阵满秩 `26 / 26`、最大方程残差 `0.000000 ms`、相对 Linux `tc netem` 设定真值的全网 **平均绝对误差 `MAE = 0.074 ms`**（最大误差 `0.336 ms`），探测结束后 `0x88b5` 临时流表残留数为 `0`。
