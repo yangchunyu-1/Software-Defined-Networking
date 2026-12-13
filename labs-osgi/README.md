@@ -199,6 +199,9 @@ delta_life_a/b/c.txt    重装后每轮的日志增量（用来看实例 id）
 | Mininet 连不上 6653 | `ONOS_HOST` 用了 `127.0.0.1`，但 ONOS 在 Docker Desktop | `export ONOS_HOST=$(ip route show default \| awk 'NR==1{print $3}')` |
 | `mvn` 报 bnd / class version 错 | JDK 不是 11 | `sudo update-alternatives --config java` 选 11，再 `mvn clean install` |
 | 日志抓不到 | 脚本找不到容器名或 karaf 路径 | `export ONOS_LOG_FILE=/home/<你>/onos/karaf/log/karaf.log` |
+| `docker exec onos /root/onos/bin/onos "apps -s -a"` 无任何输出 | 该脚本是 **ssh 包装**，镜像里没装 ssh 客户端，连接失败后静默退出 | 改用 karaf client 的批处理模式：`printf "apps -s -a\n" \| docker exec -i onos /root/onos/apache-karaf-4.2.9/bin/client -h 127.0.0.1 -a 8101 -u onos -p rocks -b` |
+| `mvn` 报 `SSL peer shut down incorrectly` / `Non-resolvable parent POM` | Maven 不读 `http_proxy` 环境变量，直连 Central 被掐 | 在 `~/.m2/settings.xml` 里补 `<proxies>`（WSL 里代理是 `127.0.0.1:7897` 这种） |
+| 容器 `curl http://172.17.0.1:8000` 返回 `000` | Docker Desktop(WSL2) 的 `172.17.0.1` 是 **VM 内的** docker0 网关，不是 Windows 宿主 | 用 `host.docker.internal`，实测 200（见 §7） |
 
 ---
 
@@ -223,3 +226,65 @@ delta_life_a/b/c.txt    重装后每轮的日志增量（用来看实例 id）
 跑的时候证据会自动落到 `~/sdn-evidence/`，别等跑完再补——ARP 是瞬时行为，窗口过去了就只能重跑。
 
 **不要为了凑 PASS 改判据**：`10_e41.sh` 里 `q0 -eq 0` 和 `q3 -ge 1` 是一对，缺任何一边这个实验就没证明力，宁可如实标"未复现"。
+
+---
+
+## 7. 需求上报（插件 → 应用层大脑）
+
+插件在 ARP 代答之外多了一条职责：从 **IPv4 首包**识别「h1 想和 h3 通信」，异步 POST 给大脑，
+大脑算路后经北向 REST 下发流表。两条职责在代码里是两个内部类（`ArpResponder` / `DemandReporter`），
+ARP 的行为一字未改。
+
+### 7.1 前置事实（2026-12-03 实测，不是推测）
+
+| 编号 | 结论 | 实测方式 |
+|---|---|---|
+| R1 | **通**：容器 → `host.docker.internal:8000` 返回 `200` | `docker exec onos curl -s -m 3 -o /dev/null -w '%{http_code}' http://host.docker.internal:8000/api/state` |
+| R1' | **不通**：`172.17.0.1:8000` 返回 `000` | Docker Desktop 的 docker0 网关在 VM 内，到不了宿主 |
+| R2 | IPv4 punt 用 `REACTIVE` = **priority 5**（大脑转发流表是 40000，5 < 40000 才只在首包上送） | ONOS 2.7.0 源码 `PacketPriority` |
+| R3 | 大脑对未学到的主机返回 **404 + `{"ok":false,"error":"unknown_host"}`** | `curl -X POST /api/route -d '{"src":"10.0.0.99","dst":"10.0.0.98"}'` |
+
+### 7.2 契约
+
+```
+POST {brainUrl}/api/route
+Content-Type: application/json
+
+{"src":"10.0.0.1","dst":"10.0.0.4","both":true,"source":"auto"}
+```
+
+`source:"auto"` 是标记字段，大脑当前忽略它；写它是为了让日志能区分「人工注册」和「自动上报」。
+
+### 7.3 配置项（都有默认值，可 `config:property-set` 改）
+
+| key | 默认 | 说明 |
+|---|---|---|
+| `brainUrl` | `http://host.docker.internal:8000` | 容器看宿主的地址；换网络环境必须改这里 |
+| `demandTtlMs` | `3000` | 同一对 IP 的去重窗口 |
+| `demandEnabled` | `true` | 关掉会连 IPv4 punt 一起撤，首包不再进控制器 |
+
+改法（运行中生效，不用重装）：
+
+```bash
+printf "config:property-set -a com.synx.gwarp brainUrl http://host.docker.internal:8000\n" \
+  | docker exec -i onos /root/onos/apache-karaf-4.2.9/bin/client -h 127.0.0.1 -a 8101 -u onos -p rocks -b
+```
+
+### 7.4 三条设计约束（都对应一次踩坑）
+
+1. **`process()` 里不做阻塞 IO**：HTTP 全丢给单线程池（有界队列 64，满了丢弃并记一条日志）。
+   `process()` 同步跑在 OpenFlow 连接线程上，一次 500ms 超时就能拖住整台交换机的消息处理。
+2. **不调用 `block()`**：这个包本来就会被丢（没有流表），丢包不是插件的职责；抢处置权只会影响其他 app。
+   ICMP 会重传，大脑通常在 200ms 内把流表装好，首包丢失属正常。
+3. **去重键是 `(src,dst,proto)`，不是五元组**：TCP 源端口每次重连都变，用五元组会把「每次建连」
+   当成「新需求」刷屏；而且大脑流表匹配字段本来就不含端口。
+
+### 7.5 怎么验证
+
+```bash
+# 1) punt 规则在、优先级 5
+curl -s --noproxy '*' -u karaf:karaf http://127.0.0.1:8181/onos/v1/flows | python -m json.tool | grep -A2 '"priority": 5'
+# 2) 清流表后 h1 ping h3，看插件日志
+printf "log:tail\n" | docker exec -i onos ... | grep DEMAND-SENT
+# 3) 大脑侧应出现 source=auto 的 /api/route 请求，随后 /flows 多出 priority=40000 的一对
+```
