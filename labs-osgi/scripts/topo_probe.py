@@ -7,8 +7,8 @@
   1. 构建带环路的多交换机随机（或固定种子可复现）连通拓扑（支持 5~15 台 OVS 交换机）；
   2. 用 Linux tc netem (TCLink) 为每条物理链路注入真实的毫秒级单跳延迟；
   3. 等待 ONOS 发现全部交换机与双向 DIRECT 链路；
-  4. 调用控制平面插件北向 REST 接口 POST /onos/gwarp/probe/run 触发真实 Packet-Out 探测；
-  5. 将插件解算出的全网单跳时延与 TCLink 配置的真实物理时延逐边比对并打印验收报告。
+  4. 支持直接调用插件北向 REST 测时延，或保持拓扑存活（--skip-probe --hold）交由外部
+     `python3 -m probing_sim --real-onos` 桥接调用。
 """
 
 import argparse
@@ -75,7 +75,6 @@ def build_connected_graph(num_switches, extra_prob, seed):
     edges.update(extra)
 
     sorted_edges = sorted(edges)
-    # 设定清晰的整数/半整数毫秒延迟（4ms ~ 20ms），便于直观比对 tc netem 真值
     true_delays_ms = {}
     for e in sorted_edges:
         true_delays_ms[e] = float(rng.randint(4, 20))
@@ -95,6 +94,9 @@ def main():
     ap.add_argument("--rounds", type=int, default=5)
     ap.add_argument("--sc", default="", help="可选指定接入交换机，如 S1；留空则由插件随机选")
     ap.add_argument("--out-json", default="", help="可选将验收结果写入 JSON 文件")
+    ap.add_argument("--truth-out", default="", help="可选将 TCLink 设定真值单独写入 JSON")
+    ap.add_argument("--skip-probe", action="store_true", help="仅启动并等待拓扑收敛，交由外部 probing_sim --real-onos 触发探测")
+    ap.add_argument("--hold", type=int, default=0, help="保持 Mininet 拓扑存活秒数")
     args = ap.parse_args()
 
     os.environ["no_proxy"] = os.environ["NO_PROXY"] = "*"
@@ -121,9 +123,8 @@ def main():
     base_gwarp = "http://%s:%d/onos/gwarp" % (args.ctrl, args.restport)
 
     try:
-        # 1. 等待 ONOS 发现全部交换机与全部双向 LLDP 链路
         ready = False
-        for attempt in range(30):
+        for _ in range(30):
             time.sleep(1.5)
             try:
                 _, dev_data = http_json("GET", base_v1 + "/devices", args.user, args.pwd)
@@ -148,8 +149,20 @@ def main():
 
         print("[OK] Mininet 真机拓扑已就绪: %d 台 OVS 交换机, %d 条无向 TCLink 链路 (%d 条有向)"
               % (args.switches, len(edges), expected_directed_links))
+        sys.stdout.flush()
 
-        # 2. 调用插件北向 REST 触发真实 Packet-Out 探测与解算
+        if args.truth_out:
+            truth_map = {"S%d-S%d" % (u, v): true_delays_ms[(u, v)] for (u, v) in edges}
+            with open(args.truth_out, "w", encoding="utf-8") as tfp:
+                json.dump({"trueDelaysMs": truth_map}, tfp, ensure_ascii=False, indent=2)
+
+        if args.skip_probe:
+            if args.hold > 0:
+                print("[HOLD] 拓扑保持存活 %d 秒，外部可执行 python3 -m probing_sim --real-onos ..." % args.hold)
+                sys.stdout.flush()
+                time.sleep(args.hold)
+            return
+
         req_body = {"rounds": args.rounds, "timeoutMs": 1200}
         if args.sc:
             req_body["controllerSwitch"] = args.sc
@@ -180,7 +193,6 @@ def main():
         mean_err = (sum(errors) / len(errors)) if errors else 0.0
         print("\n[SUMMARY] 平均绝对误差 (MAE) = %.3f ms | 最大绝对误差 = %.3f ms" % (mean_err, max_err))
 
-        # 3. 检查临时探测流表 (0x88b5) 是否已全部自动清理干净（0 残留）
         time.sleep(1.0)
         _, flows_data = http_json("GET", base_v1 + "/flows", args.user, args.pwd)
         leaked_probe_flows = [
