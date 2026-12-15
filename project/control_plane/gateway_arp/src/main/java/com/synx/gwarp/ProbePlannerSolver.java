@@ -22,10 +22,9 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * 纯 Java 11 主动发包规划器、法方程最小二乘解算器与三段式报告生成器。
+ * 纯 Java 11 主动发包规划器、路径差值法解算器与三段式报告生成器。
  *
- * <p>算法与 {@code probing_sim/planner.py}、{@code probing_sim/solver.py}、
- * {@code probing_sim/output.py} 完全同构，且不依赖任何 ONOS 运行时容器对象，
+ * <p>不依赖任何 ONOS 运行时容器对象，
  * 既可在 OSGi 插件内在线运行，也可通过 JUnit 离线精确验收。</p>
  */
 public final class ProbePlannerSolver {
@@ -35,7 +34,6 @@ public final class ProbePlannerSolver {
     public static final String CAT_TREE = "tree_branch";
     public static final String CAT_CYCLE = "fundamental_cycle";
 
-    private static final double DEFAULT_TOL = 1e-9;
     private static final double MIN_BRAIN_WEIGHT_MS = 0.01;
     private static final Pattern FLAT_JSON_KV = Pattern.compile(
             "\"([^\"]+)\"\\s*:\\s*(\"([^\"]*)\"|(-?\\d+(?:\\.\\d+)?)|true|false|null)"
@@ -295,7 +293,7 @@ public final class ProbePlannerSolver {
     }
 
     /**
-     * 构造线性方程组 A * x = r 并用法方程 (A^T A) x = A^T r + 列主元高斯消元法解算全网单跳时延。
+     * 按 BFS 顺序先解树边，再解基本环路中的非树边。
      */
     public static DelaySolveOutput solveLinkDelays(
             List<EdgeKey> edges,
@@ -303,15 +301,6 @@ public final class ProbePlannerSolver {
             List<ProbeMeasurement> measurements,
             Map<String, String> deviceToAlias
     ) {
-        List<EdgeKey> orderedEdges = new ArrayList<>(edges);
-        Collections.sort(orderedEdges);
-
-        int numUnknowns = orderedEdges.size() + 1;
-        Map<EdgeKey, Integer> edgeToCol = new HashMap<>();
-        for (int idx = 0; idx < orderedEdges.size(); idx++) {
-            edgeToCol.put(orderedEdges.get(idx), idx + 1);
-        }
-
         Map<Integer, ProbeMeasurement> measById = new HashMap<>();
         for (ProbeMeasurement m : measurements) {
             if (measById.put(m.packetId, m) != null) {
@@ -319,121 +308,60 @@ public final class ProbePlannerSolver {
             }
         }
 
-        int numRows = packets.size();
-        if (numRows < numUnknowns) {
-            throw new IllegalArgumentException(
-                    "Underdetermined probe system: rows=" + numRows + " < unknowns=" + numUnknowns
-            );
-        }
-
-        double[][] matrixA = new double[numRows][numUnknowns];
-        double[] vectorR = new double[numRows];
-
-        for (int rowIdx = 0; rowIdx < numRows; rowIdx++) {
-            ProbePacketPlan pkt = packets.get(rowIdx);
-            ProbeMeasurement meas = measById.get(pkt.packetId);
-            if (meas == null) {
-                throw new IllegalArgumentException("Missing RTT measurement for Packet " + pkt.packetId);
+        Map<EdgeKey, Double> delays = new LinkedHashMap<>();
+        Map<String, Double> treeRtt = new HashMap<>();
+        Double controlRtt = null;
+        for (ProbePacketPlan packet : packets) {
+            ProbeMeasurement measurement = measById.get(packet.packetId);
+            if (measurement == null || !Double.isFinite(measurement.rttMs)) {
+                throw new IllegalArgumentException("Missing or invalid RTT for packet " + packet.packetId);
             }
-            matrixA[rowIdx][0] = 2.0;
-            List<String> path = pkt.devicePath;
-            for (int hop = 1; hop <= path.size() - 3; hop++) {
-                EdgeKey edge = normalizeEdge(path.get(hop), path.get(hop + 1), deviceToAlias);
-                Integer col = edgeToCol.get(edge);
-                if (col == null) {
-                    throw new IllegalArgumentException("Unknown edge in probe path: " + edge);
+            double rtt = measurement.rttMs;
+            List<String> path = packet.devicePath;
+            if (CAT_CALIBRATION.equals(packet.category)) {
+                if (controlRtt != null) {
+                    throw new IllegalArgumentException("Duplicate calibration packet");
                 }
-                matrixA[rowIdx][col] += 1.0;
-            }
-            vectorR[rowIdx] = meas.rttMs;
-        }
-
-        // 法方程 G = A^T A, b = A^T r
-        double[][] g = new double[numUnknowns][numUnknowns];
-        double[] b = new double[numUnknowns];
-        for (int i = 0; i < numUnknowns; i++) {
-            for (int k = 0; k < numRows; k++) {
-                double aik = matrixA[k][i];
-                if (aik == 0.0) {
-                    continue;
-                }
-                b[i] += aik * vectorR[k];
-                for (int j = i; j < numUnknowns; j++) {
-                    g[i][j] += aik * matrixA[k][j];
-                }
-            }
-            for (int j = 0; j < i; j++) {
-                g[i][j] = g[j][i];
-            }
-        }
-
-        // 部分主元（列主元）高斯消元
-        int rank = 0;
-        for (int col = 0; col < numUnknowns; col++) {
-            int pivotRow = col;
-            double maxAbs = Math.abs(g[col][col]);
-            for (int row = col + 1; row < numUnknowns; row++) {
-                double candidate = Math.abs(g[row][col]);
-                if (candidate > maxAbs) {
-                    maxAbs = candidate;
-                    pivotRow = row;
-                }
-            }
-            if (maxAbs <= DEFAULT_TOL) {
+                controlRtt = rtt;
+                treeRtt.put(path.get(1), rtt);
                 continue;
             }
-            rank++;
-            if (pivotRow != col) {
-                double[] tmpRow = g[col];
-                g[col] = g[pivotRow];
-                g[pivotRow] = tmpRow;
-                double tmpB = b[col];
-                b[col] = b[pivotRow];
-                b[pivotRow] = tmpB;
-            }
-            double pivotVal = g[col][col];
-            for (int row = col + 1; row < numUnknowns; row++) {
-                double factor = g[row][col] / pivotVal;
-                if (factor == 0.0) {
-                    continue;
+
+            EdgeKey edge = packet.targetEdge;
+            double delay;
+            if (CAT_TREE.equals(packet.category)) {
+                // 往返路径的中点是子节点，父子 RTT 之差包含两次目标链路
+                int mid = path.size() / 2;
+                Double parentRtt = treeRtt.get(path.get(mid - 1));
+                if (parentRtt == null) {
+                    throw new IllegalStateException("Missing parent RTT for " + edge);
                 }
-                for (int c = col; c < numUnknowns; c++) {
-                    g[row][c] -= factor * g[col][c];
+                delay = (rtt - parentRtt) / 2.0;
+                treeRtt.put(path.get(mid), rtt);
+            } else if (CAT_CYCLE.equals(packet.category)) {
+                // 两端各取一半往返 RTT，合计包含控制信道往返和两段树路径
+                Double uRtt = treeRtt.get(edge.u);
+                Double vRtt = treeRtt.get(edge.v);
+                if (uRtt == null || vRtt == null) {
+                    throw new IllegalStateException("Missing tree RTT for " + edge);
                 }
-                b[row] -= factor * b[col];
+                delay = rtt - uRtt / 2.0 - vRtt / 2.0;
+            } else {
+                throw new IllegalArgumentException("Unknown packet category " + packet.category);
+            }
+            if (!Double.isFinite(delay) || delays.put(edge, delay) != null) {
+                throw new IllegalStateException("Invalid or duplicate delay for " + edge);
             }
         }
-
-        if (rank < numUnknowns) {
-            throw new IllegalStateException(
-                    "Probe matrix is rank-deficient: rank=" + rank + " < unknowns=" + numUnknowns
-            );
+        if (controlRtt == null) {
+            throw new IllegalStateException("Missing calibration packet");
         }
-
-        double[] x = new double[numUnknowns];
-        for (int row = numUnknowns - 1; row >= 0; row--) {
-            double sum = 0.0;
-            for (int col = row + 1; col < numUnknowns; col++) {
-                sum += g[row][col] * x[col];
-            }
-            x[row] = (b[row] - sum) / g[row][row];
+        Set<EdgeKey> expected = new HashSet<>(edges);
+        if (!expected.equals(delays.keySet())) {
+            expected.removeAll(delays.keySet());
+            throw new IllegalStateException("Link coverage mismatch, missing links: " + expected);
         }
-
-        double maxResidual = 0.0;
-        for (int k = 0; k < numRows; k++) {
-            double pred = 0.0;
-            for (int c = 0; c < numUnknowns; c++) {
-                pred += matrixA[k][c] * x[c];
-            }
-            maxResidual = Math.max(maxResidual, Math.abs(pred - vectorR[k]));
-        }
-
-        Map<EdgeKey, Double> linkDelays = new LinkedHashMap<>();
-        for (int idx = 0; idx < orderedEdges.size(); idx++) {
-            linkDelays.put(orderedEdges.get(idx), x[idx + 1]);
-        }
-
-        return new DelaySolveOutput(x[0], linkDelays, rank, numUnknowns, maxResidual);
+        return new DelaySolveOutput(controlRtt / 2.0, delays);
     }
 
     /**
@@ -565,17 +493,8 @@ public final class ProbePlannerSolver {
 
         sb.append(sepMinor).append('\n');
         sb.append("【输出三：全网单条链路时延解算结果】\n");
-        String rankState = solveOutput.matrixRank == solveOutput.numUnknowns ? "满秩唯一可解" : "秩亏";
-        sb.append(String.format(
-                Locale.ROOT,
-                "  方程组满秩校验    : rank = %d / %d (%s)%n",
-                solveOutput.matrixRank, solveOutput.numUnknowns, rankState
-        ));
-        sb.append(String.format(
-                Locale.ROOT,
-                "  最大方程残差      : max_residual = %.6f ms%n",
-                solveOutput.maxResidualMs
-        ));
+        sb.append("  已解算链路数      : ").append(solveOutput.estimatedLinkDelaysMs.size())
+                .append(" / ").append(edges.size()).append("\n");
         sb.append(String.format(
                 Locale.ROOT,
                 "  ctrl_delay(%s, %s) = %.3f ms%n%n",
@@ -645,9 +564,7 @@ public final class ProbePlannerSolver {
         sb.append("\"numSwitches\":").append(r.switches.size()).append(',');
         sb.append("\"numLinks\":").append(r.edges.size()).append(',');
         sb.append("\"totalPackets\":").append(r.totalPackets).append(',');
-        sb.append("\"matrixRank\":").append(r.matrixRank).append(',');
-        sb.append("\"numUnknowns\":").append(r.numUnknowns).append(',');
-        sb.append("\"maxResidualMs\":").append(fmtNum(r.maxResidualMs, 6)).append(',');
+        sb.append("\"solvedLinks\":").append(r.estimatedLinkDelaysMs.size()).append(',');
         sb.append("\"estimatedCtrlDelayMs\":").append(fmtNum(r.estimatedCtrlDelayMs, 4)).append(',');
 
         // switches & deviceToAlias

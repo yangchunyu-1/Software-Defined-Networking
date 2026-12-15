@@ -15,7 +15,7 @@ import java.util.Objects;
 public interface ProbeService {
 
     /**
-     * 在当前真实 ONOS 拓扑上执行一次完整的主动发包链路时延测量与方程组解算。
+     * 在当前真实 ONOS 拓扑上执行一次完整的主动发包链路时延测量与路径差值法解算。
      *
      * @param preferredControllerSwitch 指定接入交换机 Sc（可传 "of:000..." 或别名 "S1"，传 null/空串则随机选取）
      * @param seed                      随机选 Sc 的种子（传 null 则每次动态随机）
@@ -163,27 +163,18 @@ public interface ProbeService {
     }
 
     /**
-     * 方程组最小二乘解算输出。
+     * 路径差值法解算输出。
      */
     final class DelaySolveOutput {
         public final double estimatedCtrlDelayMs;
         public final Map<EdgeKey, Double> estimatedLinkDelaysMs;
-        public final int matrixRank;
-        public final int numUnknowns;
-        public final double maxResidualMs;
 
         public DelaySolveOutput(
                 double estimatedCtrlDelayMs,
-                Map<EdgeKey, Double> estimatedLinkDelaysMs,
-                int matrixRank,
-                int numUnknowns,
-                double maxResidualMs
+                Map<EdgeKey, Double> estimatedLinkDelaysMs
         ) {
             this.estimatedCtrlDelayMs = estimatedCtrlDelayMs;
             this.estimatedLinkDelaysMs = Collections.unmodifiableMap(estimatedLinkDelaysMs);
-            this.matrixRank = matrixRank;
-            this.numUnknowns = numUnknowns;
-            this.maxResidualMs = maxResidualMs;
         }
     }
 
@@ -205,9 +196,6 @@ public interface ProbeService {
         public final List<ProbeMeasurement> measurements;
         public final double estimatedCtrlDelayMs;
         public final Map<EdgeKey, Double> estimatedLinkDelaysMs;
-        public final int matrixRank;
-        public final int numUnknowns;
-        public final double maxResidualMs;
         public final Map<String, Map<String, BrainEdge>> brainGraph;
         public final String formattedReport;
 
@@ -226,9 +214,6 @@ public interface ProbeService {
                 List<ProbeMeasurement> measurements,
                 double estimatedCtrlDelayMs,
                 Map<EdgeKey, Double> estimatedLinkDelaysMs,
-                int matrixRank,
-                int numUnknowns,
-                double maxResidualMs,
                 Map<String, Map<String, BrainEdge>> brainGraph,
                 String formattedReport
         ) {
@@ -246,9 +231,6 @@ public interface ProbeService {
             this.measurements = Collections.unmodifiableList(measurements);
             this.estimatedCtrlDelayMs = estimatedCtrlDelayMs;
             this.estimatedLinkDelaysMs = Collections.unmodifiableMap(estimatedLinkDelaysMs);
-            this.matrixRank = matrixRank;
-            this.numUnknowns = numUnknowns;
-            this.maxResidualMs = maxResidualMs;
             this.brainGraph = Collections.unmodifiableMap(brainGraph);
             this.formattedReport = formattedReport;
         }

@@ -23,7 +23,7 @@ import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
 
 /**
- * 控制平面主动发包规划、法方程最小二乘解算与报告/JSON 序列化的 JUnit 4 单元测试。
+ * 控制平面主动发包规划、路径差值法解算与报告/JSON 序列化的 JUnit 4 单元测试。
  */
 public class ProbePlannerSolverTest {
 
@@ -60,7 +60,7 @@ public class ProbePlannerSolverTest {
     }
 
     @Test
-    public void testFifteenSwitchRandomTopologyFullRankZeroNoiseAccuracy() {
+    public void testFifteenSwitchRandomTopologyCoverageZeroNoiseAccuracy() {
         int n = 15;
         Random rng = new Random(2026L);
         List<String> switches = new ArrayList<>();
@@ -144,9 +144,13 @@ public class ProbePlannerSolverTest {
         DelaySolveOutput solved = ProbePlannerSolver.solveLinkDelays(
                 edges, plan, measurements, aliasMap
         );
-        assertEquals(edges.size() + 1, solved.numUnknowns);
-        assertEquals(solved.numUnknowns, solved.matrixRank);
-        assertTrue(solved.maxResidualMs < 1e-6);
+        assertEquals(new HashSet<>(edges), solved.estimatedLinkDelaysMs.keySet());
+        try {
+            ProbePlannerSolver.solveLinkDelays(edges, plan.subList(0, plan.size() - 1), measurements, aliasMap);
+            org.junit.Assert.fail("Expected incomplete coverage to fail");
+        } catch (IllegalStateException ex) {
+            assertTrue(ex.getMessage().contains("missing links"));
+        }
         assertEquals(trueCtrl, solved.estimatedCtrlDelayMs, 1e-6);
         for (EdgeKey e : edges) {
             assertEquals(trueDelays.get(e), solved.estimatedLinkDelaysMs.get(e), 1e-6);
@@ -176,7 +180,6 @@ public class ProbePlannerSolverTest {
                 1000L, 45L, sc, aliasMap.get(sc), 2026, 3,
                 switches, aliasMap, edges, plan.size(), plan, measurements,
                 solved.estimatedCtrlDelayMs, solved.estimatedLinkDelaysMs,
-                solved.matrixRank, solved.numUnknowns, solved.maxResidualMs,
                 brainGraph, report
         );
         String json = ProbePlannerSolver.toJson(campaign);

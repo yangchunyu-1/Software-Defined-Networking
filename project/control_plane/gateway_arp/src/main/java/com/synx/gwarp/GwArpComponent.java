@@ -79,7 +79,7 @@ import java.util.concurrent.atomic.AtomicLong;
  *   <li>{@link ProbeMeasurer}：只处理实验主动探测帧（{@code 0x88b5}，IEEE 802 Local Experimental），
  *       在真实 OVS 拓扑上按 BFS 生成树 + 基本环路预装临时 OpenFlow 1.3 规则（含 {@code OFPP_IN_PORT}
  *       原路折返），经选定接入交换机 {@code Sc} 发送 {@code Packet-Out} 并测量纳秒级 {@code Packet-In}
- *       往返时延，调用 {@link ProbePlannerSolver} 法方程最小二乘反解全网单跳链路时延。</li>
+ *       往返时延，调用 {@link ProbePlannerSolver} 路径差值法反解全网单跳链路时延。</li>
  * </ul>
  */
 @Component(immediate = true, service = ProbeService.class, property = {
@@ -605,12 +605,12 @@ public class GwArpComponent implements ProbeService {
      * <ol>
      *   <li>从 {@link DeviceService} 与 {@link LinkService} 提取当前在线交换机与双向 ACTIVE 物理链路；</li>
      *   <li>确定单点探测进出交换机 {@code Sc}（支持显式指定或随机选择），调用 {@link ProbePlannerSolver}
-     *       构造 {@code K = M + 1} 条满秩探测路径；</li>
+     *       构造 {@code K = M + 1} 条探测路径；</li>
      *   <li>一次性批量预装全部临时 OpenFlow 1.3 探测流表（{@code priority=55000, eth_type=0x88b5}，
      *       树叶折返点使用 {@code PortNumber.IN_PORT}），并通过 {@link FlowRuleOperationsContext} 等待下发完成；</li>
      *   <li>先执行 1 轮不计时的预热发包（把 OVS 内核 megaflow 快径热起来，消除首包 userspace upcall 毛刺），
      *       再执行 {@code rounds} 轮纳秒级计时探测，每包取多轮中位数；</li>
-     *   <li>在 {@code finally} 中立即撤销本轮全部临时流表，调用法方程最小二乘法解算全网单跳时延并生成报告。</li>
+     *   <li>在 {@code finally} 中立即撤销本轮全部临时流表，调用路径差值法解算全网单跳时延并生成报告。</li>
      * </ol>
      */
     private class ProbeMeasurer {
@@ -790,7 +790,7 @@ public class GwArpComponent implements ProbeService {
                         ));
                     }
 
-                    // 6. 法方程最小二乘解算全网单跳链路时延
+                    // 6. 路径差值法解算全网单跳链路时延
                     DelaySolveOutput solved = ProbePlannerSolver.solveLinkDelays(
                             orderedEdges, packets, measurements, deviceToAlias
                     );
@@ -821,18 +821,14 @@ public class GwArpComponent implements ProbeService {
                             measurements,
                             solved.estimatedCtrlDelayMs,
                             solved.estimatedLinkDelaysMs,
-                            solved.matrixRank,
-                            solved.numUnknowns,
-                            solved.maxResidualMs,
                             brainGraph,
                             report
                     );
                     this.latestResult = campaignResult;
-                    log.info("[GwArp][{}] PROBE-DONE runId={} duration={}ms ctrlDelay={}ms rank={}/{} maxRes={}ms",
+                    log.info("[GwArp][{}] PROBE-DONE runId={} duration={}ms ctrlDelay={}ms solvedLinks={}/{}",
                             instanceId, runId, durationMs,
                             String.format("%.3f", solved.estimatedCtrlDelayMs),
-                            solved.matrixRank, solved.numUnknowns,
-                            String.format("%.6f", solved.maxResidualMs));
+                            solved.estimatedLinkDelaysMs.size(), orderedEdges.size());
                     return campaignResult;
                 } finally {
                     // 7. 无论成功或超时异常，立即撤销全部临时探测流表，绝不污染交换机常规转发

@@ -299,9 +299,11 @@ printf "log:tail\n" | docker exec -i onos ... | grep DEMAND-SENT
 1. **职责正交**：单一 `InternalPacketProcessor` 在入口第一行记录 `System.nanoTime()`，按 `EtherType` 分流 `0x88b5` / `0x0806` / `0x0800`，探测帧在匹配 `SYNX` 魔数后立即调用 `context.block()`，绝不触发泛洪或干扰网关 ARP 代答与首包需求上报。
 2. **真机 OpenFlow 1.3 数据面机制**：
    - 从 `DeviceService` 与 `LinkService` 读取在线交换机与双向 `ACTIVE` 链路（保留真实物理端口号 `sport/dport`）；
-   - 随机（或按参数）选定单点探测进出交换机 `Sc`，按 **BFS 生成树 + 基本环路** 构造 `K = M + 1` 条满秩探测路径；
+   - 随机（或按参数）选定单点探测进出交换机 `Sc`，按 **BFS 生成树 + 基本环路** 构造 `K = M + 1` 条探测路径；
    - 批量预装临时探测流表（`priority=55000`，树叶原路折返显式使用 OpenFlow 保留虚端口 `PortNumber.IN_PORT`，标定包使用 `PortNumber.TABLE` -> `punt()`），探测完成后在 `finally` 中同步清空（`0` 残留）；
-   - 执行 1 轮 OVS 内核快径（megaflow）预热 + `rounds` 轮计时采样取中位数，经法方程 $(A^T A)\mathbf{x} = A^T \mathbf{r}$ 解算全网单跳时延并输出真实端口带权图 `brainGraph`。
+   - 执行 1 轮 OVS 内核快径（megaflow）预热 + `rounds` 轮计时采样取中位数，用路径差值法解算全网单跳时延并输出真实端口带权图 `brainGraph`。
+   - 树边时延为子节点与父节点的往返 RTT 之差除以 2。非树边时延为环路 RTT 减去两端节点各自往返 RTT 的一半。仅当解算链路集合与拓扑一致时返回成功，solvedLinks 为已解算链路数，numLinks 为总链路数。
+   - scripts/topo_probe.py 将每条链路的估计值与 Mininet TCLink 设定值比较，取绝对误差的平均值（MAE），写入验收 JSON 的 meanAbsErrorMs。ONOS 单独运行时没有设定值。
 3. **北向 REST 接口（挂载于 `/onos/gwarp/*`，端口 `8181`）**：
    - `GET  /onos/gwarp/status`：插件实例状态与最近一次探测摘要
    - `POST /onos/gwarp/probe/run`：触发真机主动探测并返回解算 JSON（可选参数 `controllerSwitch`、`seed`、`rounds`、`timeoutMs`）
@@ -315,4 +317,4 @@ printf "log:tail\n" | docker exec -i onos ... | grep DEMAND-SENT
    SWITCHES=15 SEED=2026 ROUNDS=5 bash scripts/13_probe_delay.sh
    ```
    **2026-12-13 实测结果（15 台 OVS 交换机、25 条 `TCLink` 物理链路、26 个探测包）**：
-   矩阵满秩 `26 / 26`、最大方程残差 `0.000000 ms`、相对 Linux `tc netem` 设定真值的全网 **平均绝对误差 `MAE = 0.074 ms`**（最大误差 `0.336 ms`），探测结束后 `0x88b5` 临时流表残留数为 `0`。
+   旧版数据仅供参考。相对 Linux `tc netem` 设定真值的全网 **平均绝对误差 `MAE = 0.074 ms`**（最大误差 `0.336 ms`），探测结束后 `0x88b5` 临时流表残留数为 `0`。
