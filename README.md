@@ -1,6 +1,6 @@
 # 软件定义网络（SDN）课程项目
 
-这是一个严格按 **SDN 三平面解耦** 组织的 **Mininet + ONOS 2.7.0 真实环境** 课程项目（同时保留纯 Python 离线仿真自测能力）。根目录仅保留 **`project/`**（全部项目代码）与 **`docs/`**（全部文档与实验资料）两个目录。
+这是一个严格按 **SDN 三平面解耦** 组织的 **Mininet + ONOS 2.7.0 真实环境** 课程项目。根目录仅保留 **`project/`**（全部项目代码）与 **`docs/`**（全部文档与实验资料）两个目录。
 
 ---
 
@@ -30,7 +30,6 @@ SDN/
 │       ├── flow.py                            #    流表下发、Make-Before-Break 断链重算（已实现 · 乙）
 │       ├── delay_cli.py                       #    应用平面北向时延展示与选路对比独立 CLI（已实现 · 丙）
 │       ├── main.py                            #    Sanic HTTP/WebSocket 服务与 5s 轮询主循环（已实现 · 丙）
-│       ├── probing_sim/                       #    链路时延离线仿真与真机桥接包（output/cli/onos_bridge 已实现）
 │       ├── static/                            #    前端拓扑可视化页面（index.html）
 │       └── tests/                             #    单元、契约与端到端测试（含 samples/、tools/）
 └── docs/                                      # 【全部文档与资料】与代码彻底分离
@@ -49,7 +48,7 @@ SDN/
 ```mermaid
 flowchart TB
     subgraph APP["应用平面 project/application_plane/"]
-        CLI["delay_cli.py / probing_sim --real-onos · 三段式报告与选路对比"]
+        CLI["delay_cli.py · 三段式报告与跳数/时延选路对比"]
         MAIN["main.py + static/index.html · 可视化服务"]
         PATH["path.py · 加权 Dijkstra"]
         FLOW["flow.py · 流表下发与断链重算"]
@@ -92,7 +91,6 @@ flowchart TB
 # 1. 离线契约自检（无需启动 Mininet / ONOS）
 python3 -m unittest discover -s project/data_plane/tests -p "test_*.py" -v
 python3 -m unittest project/application_plane/tests/test_delay_contracts.py -v
-PYTHONPATH=project/application_plane python3 -m unittest project/application_plane/probing_sim/tests/test_contracts.py -v
 
 # 2. 编译（含 JUnit 单测）并热部署控制平面 OSGi 插件（WSL 内执行）
 cd project/control_plane/gateway_arp
@@ -102,9 +100,9 @@ bash scripts/02_deploy.sh
 # 3. 一键真机 15 交换机主动测时延验收（Mininet TCLink + ONOS 2.7.0）
 SWITCHES=15 SEED=2026 ROUNDS=5 bash scripts/13_probe_delay.sh
 
-# 4. 一键真机桥接闭环验收（probing_sim --real-onos --route-demo --verify）
-SWITCHES=15 SEED=2026 ROUNDS=5 bash scripts/14_probing_sim_bridge.sh
+# 4. 一键真机全链路验收（Mininet 15 交换机 + ONOS 插件 + delay_cli.py 选路闭环）
+SWITCHES=15 SEED=2026 ROUNDS=5 bash scripts/14_delay_cli_e2e.sh
 
 # 5. 应用平面独立北向 CLI 演示（在 Mininet 拓扑运行时执行）
-python3 project/application_plane/delay_cli.py --trigger --baseline /tmp/probing_sim_truth_15sw.json --route-demo
+python3 project/application_plane/delay_cli.py --trigger --baseline /tmp/mininet_baseline_15sw.json --route-demo
 ```

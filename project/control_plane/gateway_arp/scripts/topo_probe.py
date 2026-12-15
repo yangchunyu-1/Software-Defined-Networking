@@ -7,8 +7,8 @@
   1. 构建带环路的多交换机随机（或固定种子可复现）连通拓扑（支持 5~15 台 OVS 交换机）；
   2. 用 Linux tc netem (TCLink) 为每条物理链路注入真实的毫秒级单跳延迟；
   3. 等待 ONOS 发现全部交换机与双向 DIRECT 链路；
-  4. 支持直接调用插件北向 REST 测时延，或保持拓扑存活（--skip-probe --hold）交由外部
-     `python3 -m probing_sim --real-onos` 桥接调用。
+  4. 支持直接调用插件北向 REST 测时延，或保持拓扑存活（--skip-probe --hold）交由应用平面
+     `project/application_plane/delay_cli.py` 触发探测与选路对比。
 """
 
 import argparse
@@ -95,7 +95,7 @@ def main():
     ap.add_argument("--sc", default="", help="可选指定接入交换机，如 S1；留空则由插件随机选")
     ap.add_argument("--out-json", default="", help="可选将验收结果写入 JSON 文件")
     ap.add_argument("--truth-out", default="", help="可选将 TCLink 设定真值单独写入 JSON")
-    ap.add_argument("--skip-probe", action="store_true", help="仅启动并等待拓扑收敛，交由外部 probing_sim --real-onos 触发探测")
+    ap.add_argument("--skip-probe", action="store_true", help="仅启动并等待拓扑收敛，交由外部 delay_cli.py 触发探测")
     ap.add_argument("--hold", type=int, default=0, help="保持 Mininet 拓扑存活秒数")
     args = ap.parse_args()
 
@@ -158,7 +158,7 @@ def main():
 
         if args.skip_probe:
             if args.hold > 0:
-                print("[HOLD] 拓扑保持存活 %d 秒，外部可执行 python3 -m probing_sim --real-onos ..." % args.hold)
+                print("[HOLD] 拓扑保持存活 %d 秒，外部可执行 python3 project/application_plane/delay_cli.py --trigger ..." % args.hold)
                 sys.stdout.flush()
                 time.sleep(args.hold)
             return
