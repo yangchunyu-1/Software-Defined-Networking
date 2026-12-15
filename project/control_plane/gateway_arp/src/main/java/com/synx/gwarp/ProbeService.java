@@ -15,7 +15,7 @@ import java.util.Objects;
 public interface ProbeService {
 
     /**
-     * 在当前真实 ONOS 拓扑上执行一次完整的主动发包链路时延测量与方程组解算。
+     * 在当前真实 ONOS 拓扑上执行一次完整的主动发包链路时延测量与路径差值法解算。
      *
      * @param preferredControllerSwitch 指定接入交换机 Sc（可传 "of:000..." 或别名 "S1"，传 null/空串则随机选取）
      * @param seed                      随机选 Sc 的种子（传 null 则每次动态随机）
@@ -41,19 +41,34 @@ public interface ProbeService {
     Map<String, Object> getPluginStatus();
 
     /**
-     * 归一化无向物理链路键：保证 {@code u} 在自然序上排在 {@code v} 之前。
+     * 无向物理链路，端口与设备绑定，按端点 ID 判等：保证 {@code u} 在自然序上排在 {@code v} 之前。
      */
-    final class EdgeKey implements Comparable<EdgeKey> {
+    final class Edge implements Comparable<Edge> {
         public final String u;
         public final String v;
         public final String uAlias;
         public final String vAlias;
 
-        public EdgeKey(String u, String v, String uAlias, String vAlias) {
+        public final long uPort;
+        public final long vPort;
+
+        public Edge(String u, String v, String uAlias, String vAlias, long uPort, long vPort) {
+            this.uPort = uPort;
+            this.vPort = vPort;
             this.u = Objects.requireNonNull(u, "u");
             this.v = Objects.requireNonNull(v, "v");
             this.uAlias = Objects.requireNonNull(uAlias, "uAlias");
             this.vAlias = Objects.requireNonNull(vAlias, "vAlias");
+        }
+
+        public long portOf(String device) {
+            if (u.equals(device)) {
+                return uPort;
+            }
+            if (v.equals(device)) {
+                return vPort;
+            }
+            throw new IllegalArgumentException("Not an endpoint of " + this + ": " + device);
         }
 
         public String aliasPair() {
@@ -69,7 +84,7 @@ public interface ProbeService {
         }
 
         @Override
-        public int compareTo(EdgeKey other) {
+        public int compareTo(Edge other) {
             int cmp = ProbePlannerSolver.compareSwitchId(this.u, other.u);
             if (cmp != 0) {
                 return cmp;
@@ -82,11 +97,11 @@ public interface ProbeService {
             if (this == o) {
                 return true;
             }
-            if (!(o instanceof EdgeKey)) {
+            if (!(o instanceof Edge)) {
                 return false;
             }
-            EdgeKey edgeKey = (EdgeKey) o;
-            return u.equals(edgeKey.u) && v.equals(edgeKey.v);
+            Edge edge = (Edge) o;
+            return u.equals(edge.u) && v.equals(edge.v);
         }
 
         @Override
@@ -101,34 +116,19 @@ public interface ProbeService {
     }
 
     /**
-     * 兼容应用平面 {@code brain/topo.py} 与 {@code brain/flow.py} 的真实端口带权有向边。
-     */
-    final class BrainEdge {
-        public final long sport;
-        public final long dport;
-        public final double weight;
-
-        public BrainEdge(long sport, long dport, double weight) {
-            this.sport = sport;
-            this.dport = dport;
-            this.weight = weight;
-        }
-    }
-
-    /**
      * 单个主动探测包（Packet-Out）的路径规划规格。
      */
     final class ProbePacketPlan {
         public final int packetId;
         public final String category;
-        public final EdgeKey targetEdge;
+        public final Edge targetEdge;
         public final List<String> devicePath;
         public final List<String> displayPath;
 
         public ProbePacketPlan(
                 int packetId,
                 String category,
-                EdgeKey targetEdge,
+                Edge targetEdge,
                 List<String> devicePath,
                 List<String> displayPath
         ) {
@@ -163,27 +163,18 @@ public interface ProbeService {
     }
 
     /**
-     * 方程组最小二乘解算输出。
+     * 路径差值法解算输出。
      */
     final class DelaySolveOutput {
         public final double estimatedCtrlDelayMs;
-        public final Map<EdgeKey, Double> estimatedLinkDelaysMs;
-        public final int matrixRank;
-        public final int numUnknowns;
-        public final double maxResidualMs;
+        public final Map<Edge, Double> estimatedLinkDelaysMs;
 
         public DelaySolveOutput(
                 double estimatedCtrlDelayMs,
-                Map<EdgeKey, Double> estimatedLinkDelaysMs,
-                int matrixRank,
-                int numUnknowns,
-                double maxResidualMs
+                Map<Edge, Double> estimatedLinkDelaysMs
         ) {
             this.estimatedCtrlDelayMs = estimatedCtrlDelayMs;
             this.estimatedLinkDelaysMs = Collections.unmodifiableMap(estimatedLinkDelaysMs);
-            this.matrixRank = matrixRank;
-            this.numUnknowns = numUnknowns;
-            this.maxResidualMs = maxResidualMs;
         }
     }
 
@@ -199,16 +190,13 @@ public interface ProbeService {
         public final int rounds;
         public final List<String> switches;
         public final Map<String, String> deviceToAlias;
-        public final List<EdgeKey> edges;
+        public final List<Edge> edges;
         public final int totalPackets;
         public final List<ProbePacketPlan> packets;
         public final List<ProbeMeasurement> measurements;
         public final double estimatedCtrlDelayMs;
-        public final Map<EdgeKey, Double> estimatedLinkDelaysMs;
-        public final int matrixRank;
-        public final int numUnknowns;
-        public final double maxResidualMs;
-        public final Map<String, Map<String, BrainEdge>> brainGraph;
+        public final Map<Edge, Double> estimatedLinkDelaysMs;
+        public final Map<String, Map<String, Edge>> brainGraph;
         public final String formattedReport;
 
         public ProbeCampaignResult(
@@ -220,16 +208,13 @@ public interface ProbeService {
                 int rounds,
                 List<String> switches,
                 Map<String, String> deviceToAlias,
-                List<EdgeKey> edges,
+                List<Edge> edges,
                 int totalPackets,
                 List<ProbePacketPlan> packets,
                 List<ProbeMeasurement> measurements,
                 double estimatedCtrlDelayMs,
-                Map<EdgeKey, Double> estimatedLinkDelaysMs,
-                int matrixRank,
-                int numUnknowns,
-                double maxResidualMs,
-                Map<String, Map<String, BrainEdge>> brainGraph,
+                Map<Edge, Double> estimatedLinkDelaysMs,
+                Map<String, Map<String, Edge>> brainGraph,
                 String formattedReport
         ) {
             this.timestampMs = timestampMs;
@@ -246,9 +231,6 @@ public interface ProbeService {
             this.measurements = Collections.unmodifiableList(measurements);
             this.estimatedCtrlDelayMs = estimatedCtrlDelayMs;
             this.estimatedLinkDelaysMs = Collections.unmodifiableMap(estimatedLinkDelaysMs);
-            this.matrixRank = matrixRank;
-            this.numUnknowns = numUnknowns;
-            this.maxResidualMs = maxResidualMs;
             this.brainGraph = Collections.unmodifiableMap(brainGraph);
             this.formattedReport = formattedReport;
         }

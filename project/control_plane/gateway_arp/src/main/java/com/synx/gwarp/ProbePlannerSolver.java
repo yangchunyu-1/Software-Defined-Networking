@@ -1,8 +1,7 @@
 package com.synx.gwarp;
 
-import com.synx.gwarp.ProbeService.BrainEdge;
 import com.synx.gwarp.ProbeService.DelaySolveOutput;
-import com.synx.gwarp.ProbeService.EdgeKey;
+import com.synx.gwarp.ProbeService.Edge;
 import com.synx.gwarp.ProbeService.ProbeCampaignResult;
 import com.synx.gwarp.ProbeService.ProbeMeasurement;
 import com.synx.gwarp.ProbeService.ProbePacketPlan;
@@ -22,10 +21,9 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * 纯 Java 11 主动发包规划器、法方程最小二乘解算器与三段式报告生成器。
+ * 纯 Java 11 主动发包规划器、路径差值法解算器与三段式报告生成器。
  *
- * <p>算法与 {@code probing_sim/planner.py}、{@code probing_sim/solver.py}、
- * {@code probing_sim/output.py} 完全同构，且不依赖任何 ONOS 运行时容器对象，
+ * <p>不依赖任何 ONOS 运行时容器对象，
  * 既可在 OSGi 插件内在线运行，也可通过 JUnit 离线精确验收。</p>
  */
 public final class ProbePlannerSolver {
@@ -35,7 +33,6 @@ public final class ProbePlannerSolver {
     public static final String CAT_TREE = "tree_branch";
     public static final String CAT_CYCLE = "fundamental_cycle";
 
-    private static final double DEFAULT_TOL = 1e-9;
     private static final double MIN_BRAIN_WEIGHT_MS = 0.01;
     private static final Pattern FLAT_JSON_KV = Pattern.compile(
             "\"([^\"]+)\"\\s*:\\s*(\"([^\"]*)\"|(-?\\d+(?:\\.\\d+)?)|true|false|null)"
@@ -109,7 +106,7 @@ public final class ProbePlannerSolver {
     /**
      * 归一化无向链路端点并拒绝自环。
      */
-    public static EdgeKey normalizeEdge(String u, String v, Map<String, String> aliasMap) {
+    public static Edge normalizeEdge(String u, String v, long uPort, long vPort, Map<String, String> aliasMap) {
         if (u == null || v == null || u.trim().isEmpty() || v.trim().isEmpty()) {
             throw new IllegalArgumentException("Edge endpoints must be non-empty");
         }
@@ -119,18 +116,20 @@ public final class ProbePlannerSolver {
             throw new IllegalArgumentException("Self-loop edge is not allowed: " + left);
         }
         if (compareSwitchId(left, right) <= 0) {
-            return new EdgeKey(
+            return new Edge(
                     left,
                     right,
                     resolveAlias(left, aliasMap),
-                    resolveAlias(right, aliasMap)
+                    resolveAlias(right, aliasMap),
+                    uPort, vPort
             );
         }
-        return new EdgeKey(
+        return new Edge(
                 right,
                 left,
                 resolveAlias(right, aliasMap),
-                resolveAlias(left, aliasMap)
+                resolveAlias(left, aliasMap),
+                vPort, uPort
         );
     }
 
@@ -142,12 +141,12 @@ public final class ProbePlannerSolver {
     }
 
     /**
-     * 基于 BFS 生成树 + 基本环路规划 K = M + 1 个满秩主动探测包。
+     * 基于 BFS 生成树 + 基本环路规划 K = M + 1 个主动探测包。
      */
     public static List<ProbePacketPlan> planProbingPaths(
             List<String> switches,
-            List<EdgeKey> edges,
-            Map<String, List<String>> adjacency,
+            List<Edge> edges,
+            Map<String, Map<String, Edge>> adjacency,
             String controllerSwitch,
             Map<String, String> deviceToAlias
     ) {
@@ -158,13 +157,12 @@ public final class ProbePlannerSolver {
             throw new IllegalArgumentException("Controller switch not in topology: " + controllerSwitch);
         }
 
-        List<EdgeKey> orderedEdges = new ArrayList<>(edges);
+        List<Edge> orderedEdges = new ArrayList<>(edges);
         Collections.sort(orderedEdges);
 
         Map<String, String> parentMap = new LinkedHashMap<>();
         List<String> bfsOrder = new ArrayList<>();
-        List<EdgeKey> treeEdges = new ArrayList<>();
-        Set<EdgeKey> treeEdgeSet = new HashSet<>();
+        Set<Edge> treeEdgeSet = new HashSet<>();
 
         Deque<String> queue = new ArrayDeque<>();
         parentMap.put(controllerSwitch, null);
@@ -174,16 +172,14 @@ public final class ProbePlannerSolver {
         while (!queue.isEmpty()) {
             String cur = queue.poll();
             List<String> neighbors = new ArrayList<>(
-                    adjacency.getOrDefault(cur, Collections.emptyList())
+                    adjacency.get(cur).keySet()
             );
             neighbors.sort(ProbePlannerSolver::compareSwitchId);
             for (String nxt : neighbors) {
                 if (!parentMap.containsKey(nxt)) {
                     parentMap.put(nxt, cur);
                     bfsOrder.add(nxt);
-                    EdgeKey te = normalizeEdge(cur, nxt, deviceToAlias);
-                    treeEdges.add(te);
-                    treeEdgeSet.add(te);
+                    treeEdgeSet.add(adjacency.get(cur).get(nxt));
                     queue.add(nxt);
                 }
             }
@@ -196,8 +192,8 @@ public final class ProbePlannerSolver {
             );
         }
 
-        List<EdgeKey> chordEdges = new ArrayList<>();
-        for (EdgeKey e : orderedEdges) {
+        List<Edge> chordEdges = new ArrayList<>();
+        for (Edge e : orderedEdges) {
             if (!treeEdgeSet.contains(e)) {
                 chordEdges.add(e);
             }
@@ -223,7 +219,7 @@ public final class ProbePlannerSolver {
             }
             fullDevPath.add(CONTROL_NODE);
 
-            EdgeKey unlocked = normalizeEdge(parentMap.get(target), target, deviceToAlias);
+            Edge unlocked = adjacency.get(parentMap.get(target)).get(target);
             packets.add(new ProbePacketPlan(
                     nextId++,
                     CAT_TREE,
@@ -234,7 +230,7 @@ public final class ProbePlannerSolver {
         }
 
         // Packet N+1 .. M+1: 非树边基本环路包
-        for (EdgeKey chord : chordEdges) {
+        for (Edge chord : chordEdges) {
             List<String> pathU = traceTreePath(parentMap, controllerSwitch, chord.u);
             List<String> pathV = traceTreePath(parentMap, controllerSwitch, chord.v);
             List<String> fullDevPath = new ArrayList<>(pathU.size() + pathV.size() + 2);
@@ -295,23 +291,14 @@ public final class ProbePlannerSolver {
     }
 
     /**
-     * 构造线性方程组 A * x = r 并用法方程 (A^T A) x = A^T r + 列主元高斯消元法解算全网单跳时延。
+     * 按 BFS 顺序先解树边，再解基本环路中的非树边。
      */
     public static DelaySolveOutput solveLinkDelays(
-            List<EdgeKey> edges,
+            List<Edge> edges,
             List<ProbePacketPlan> packets,
             List<ProbeMeasurement> measurements,
             Map<String, String> deviceToAlias
     ) {
-        List<EdgeKey> orderedEdges = new ArrayList<>(edges);
-        Collections.sort(orderedEdges);
-
-        int numUnknowns = orderedEdges.size() + 1;
-        Map<EdgeKey, Integer> edgeToCol = new HashMap<>();
-        for (int idx = 0; idx < orderedEdges.size(); idx++) {
-            edgeToCol.put(orderedEdges.get(idx), idx + 1);
-        }
-
         Map<Integer, ProbeMeasurement> measById = new HashMap<>();
         for (ProbeMeasurement m : measurements) {
             if (measById.put(m.packetId, m) != null) {
@@ -319,121 +306,60 @@ public final class ProbePlannerSolver {
             }
         }
 
-        int numRows = packets.size();
-        if (numRows < numUnknowns) {
-            throw new IllegalArgumentException(
-                    "Underdetermined probe system: rows=" + numRows + " < unknowns=" + numUnknowns
-            );
-        }
-
-        double[][] matrixA = new double[numRows][numUnknowns];
-        double[] vectorR = new double[numRows];
-
-        for (int rowIdx = 0; rowIdx < numRows; rowIdx++) {
-            ProbePacketPlan pkt = packets.get(rowIdx);
-            ProbeMeasurement meas = measById.get(pkt.packetId);
-            if (meas == null) {
-                throw new IllegalArgumentException("Missing RTT measurement for Packet " + pkt.packetId);
+        Map<Edge, Double> delays = new LinkedHashMap<>();
+        Map<String, Double> treeRtt = new HashMap<>();
+        Double controlRtt = null;
+        for (ProbePacketPlan packet : packets) {
+            ProbeMeasurement measurement = measById.get(packet.packetId);
+            if (measurement == null || !Double.isFinite(measurement.rttMs)) {
+                throw new IllegalArgumentException("Missing or invalid RTT for packet " + packet.packetId);
             }
-            matrixA[rowIdx][0] = 2.0;
-            List<String> path = pkt.devicePath;
-            for (int hop = 1; hop <= path.size() - 3; hop++) {
-                EdgeKey edge = normalizeEdge(path.get(hop), path.get(hop + 1), deviceToAlias);
-                Integer col = edgeToCol.get(edge);
-                if (col == null) {
-                    throw new IllegalArgumentException("Unknown edge in probe path: " + edge);
+            double rtt = measurement.rttMs;
+            List<String> path = packet.devicePath;
+            if (CAT_CALIBRATION.equals(packet.category)) {
+                if (controlRtt != null) {
+                    throw new IllegalArgumentException("Duplicate calibration packet");
                 }
-                matrixA[rowIdx][col] += 1.0;
-            }
-            vectorR[rowIdx] = meas.rttMs;
-        }
-
-        // 法方程 G = A^T A, b = A^T r
-        double[][] g = new double[numUnknowns][numUnknowns];
-        double[] b = new double[numUnknowns];
-        for (int i = 0; i < numUnknowns; i++) {
-            for (int k = 0; k < numRows; k++) {
-                double aik = matrixA[k][i];
-                if (aik == 0.0) {
-                    continue;
-                }
-                b[i] += aik * vectorR[k];
-                for (int j = i; j < numUnknowns; j++) {
-                    g[i][j] += aik * matrixA[k][j];
-                }
-            }
-            for (int j = 0; j < i; j++) {
-                g[i][j] = g[j][i];
-            }
-        }
-
-        // 部分主元（列主元）高斯消元
-        int rank = 0;
-        for (int col = 0; col < numUnknowns; col++) {
-            int pivotRow = col;
-            double maxAbs = Math.abs(g[col][col]);
-            for (int row = col + 1; row < numUnknowns; row++) {
-                double candidate = Math.abs(g[row][col]);
-                if (candidate > maxAbs) {
-                    maxAbs = candidate;
-                    pivotRow = row;
-                }
-            }
-            if (maxAbs <= DEFAULT_TOL) {
+                controlRtt = rtt;
+                treeRtt.put(path.get(1), rtt);
                 continue;
             }
-            rank++;
-            if (pivotRow != col) {
-                double[] tmpRow = g[col];
-                g[col] = g[pivotRow];
-                g[pivotRow] = tmpRow;
-                double tmpB = b[col];
-                b[col] = b[pivotRow];
-                b[pivotRow] = tmpB;
-            }
-            double pivotVal = g[col][col];
-            for (int row = col + 1; row < numUnknowns; row++) {
-                double factor = g[row][col] / pivotVal;
-                if (factor == 0.0) {
-                    continue;
+
+            Edge edge = packet.targetEdge;
+            double delay;
+            if (CAT_TREE.equals(packet.category)) {
+                // 往返路径的中点是子节点，父子 RTT 之差包含两次目标链路
+                int mid = path.size() / 2;
+                Double parentRtt = treeRtt.get(path.get(mid - 1));
+                if (parentRtt == null) {
+                    throw new IllegalStateException("Missing parent RTT for " + edge);
                 }
-                for (int c = col; c < numUnknowns; c++) {
-                    g[row][c] -= factor * g[col][c];
+                delay = (rtt - parentRtt) / 2.0;
+                treeRtt.put(path.get(mid), rtt);
+            } else if (CAT_CYCLE.equals(packet.category)) {
+                // 两端各取一半往返 RTT，合计包含控制信道往返和两段树路径
+                Double uRtt = treeRtt.get(edge.u);
+                Double vRtt = treeRtt.get(edge.v);
+                if (uRtt == null || vRtt == null) {
+                    throw new IllegalStateException("Missing tree RTT for " + edge);
                 }
-                b[row] -= factor * b[col];
+                delay = rtt - uRtt / 2.0 - vRtt / 2.0;
+            } else {
+                throw new IllegalArgumentException("Unknown packet category " + packet.category);
+            }
+            if (!Double.isFinite(delay) || delays.put(edge, delay) != null) {
+                throw new IllegalStateException("Invalid or duplicate delay for " + edge);
             }
         }
-
-        if (rank < numUnknowns) {
-            throw new IllegalStateException(
-                    "Probe matrix is rank-deficient: rank=" + rank + " < unknowns=" + numUnknowns
-            );
+        if (controlRtt == null) {
+            throw new IllegalStateException("Missing calibration packet");
         }
-
-        double[] x = new double[numUnknowns];
-        for (int row = numUnknowns - 1; row >= 0; row--) {
-            double sum = 0.0;
-            for (int col = row + 1; col < numUnknowns; col++) {
-                sum += g[row][col] * x[col];
-            }
-            x[row] = (b[row] - sum) / g[row][row];
+        Set<Edge> expected = new HashSet<>(edges);
+        if (!expected.equals(delays.keySet())) {
+            expected.removeAll(delays.keySet());
+            throw new IllegalStateException("Link coverage mismatch, missing links: " + expected);
         }
-
-        double maxResidual = 0.0;
-        for (int k = 0; k < numRows; k++) {
-            double pred = 0.0;
-            for (int c = 0; c < numUnknowns; c++) {
-                pred += matrixA[k][c] * x[c];
-            }
-            maxResidual = Math.max(maxResidual, Math.abs(pred - vectorR[k]));
-        }
-
-        Map<EdgeKey, Double> linkDelays = new LinkedHashMap<>();
-        for (int idx = 0; idx < orderedEdges.size(); idx++) {
-            linkDelays.put(orderedEdges.get(idx), x[idx + 1]);
-        }
-
-        return new DelaySolveOutput(x[0], linkDelays, rank, numUnknowns, maxResidual);
+        return new DelaySolveOutput(controlRtt / 2.0, delays);
     }
 
     /**
@@ -452,30 +378,15 @@ public final class ProbePlannerSolver {
         return 0.5 * (copy.get(n / 2 - 1) + copy.get(n / 2));
     }
 
-    /**
-     * 构建兼容应用平面 {@code brain/} 的真实端口带权图（权重带非负下界保护，直接兼容 Dijkstra + flow.py）。
-     */
-    public static Map<String, Map<String, BrainEdge>> buildBrainWeightedGraph(
-            List<String> switches,
-            Map<String, Map<String, long[]>> directedPorts,
-            Map<EdgeKey, Double> estimatedLinkDelaysMs,
-            Map<String, String> deviceToAlias
-    ) {
-        Map<String, Map<String, BrainEdge>> graph = new LinkedHashMap<>();
+    /** 两个方向共享同一条物理链路 */
+    public static Map<String, Map<String, Edge>> buildAdjacency(List<String> switches, List<Edge> edges) {
+        Map<String, Map<String, Edge>> graph = new LinkedHashMap<>();
         for (String sw : switches) {
             graph.put(sw, new LinkedHashMap<>());
         }
-        for (Map.Entry<String, Map<String, long[]>> entry : directedPorts.entrySet()) {
-            String u = entry.getKey();
-            Map<String, BrainEdge> outMap = graph.computeIfAbsent(u, k -> new LinkedHashMap<>());
-            for (Map.Entry<String, long[]> nbrEntry : entry.getValue().entrySet()) {
-                String v = nbrEntry.getKey();
-                long[] spDp = nbrEntry.getValue();
-                EdgeKey ek = normalizeEdge(u, v, deviceToAlias);
-                double rawDelay = estimatedLinkDelaysMs.getOrDefault(ek, 1.0);
-                double safeWeight = Math.max(MIN_BRAIN_WEIGHT_MS, rawDelay);
-                outMap.put(v, new BrainEdge(spDp[0], spDp[1], safeWeight));
-            }
+        for (Edge edge : edges) {
+            graph.get(edge.u).put(edge.v, edge);
+            graph.get(edge.v).put(edge.u, edge);
         }
         return graph;
     }
@@ -486,7 +397,7 @@ public final class ProbePlannerSolver {
     public static String formatProbingReport(
             List<String> switches,
             Map<String, String> deviceToAlias,
-            List<EdgeKey> edges,
+            List<Edge> edges,
             String controllerSwitchDevice,
             Integer seed,
             int rounds,
@@ -565,24 +476,15 @@ public final class ProbePlannerSolver {
 
         sb.append(sepMinor).append('\n');
         sb.append("【输出三：全网单条链路时延解算结果】\n");
-        String rankState = solveOutput.matrixRank == solveOutput.numUnknowns ? "满秩唯一可解" : "秩亏";
-        sb.append(String.format(
-                Locale.ROOT,
-                "  方程组满秩校验    : rank = %d / %d (%s)%n",
-                solveOutput.matrixRank, solveOutput.numUnknowns, rankState
-        ));
-        sb.append(String.format(
-                Locale.ROOT,
-                "  最大方程残差      : max_residual = %.6f ms%n",
-                solveOutput.maxResidualMs
-        ));
+        sb.append("  已解算链路数      : ").append(solveOutput.estimatedLinkDelaysMs.size())
+                .append(" / ").append(edges.size()).append("\n");
         sb.append(String.format(
                 Locale.ROOT,
                 "  ctrl_delay(%s, %s) = %.3f ms%n%n",
                 CONTROL_NODE, scAlias, solveOutput.estimatedCtrlDelayMs
         ));
 
-        for (EdgeKey edge : edges) {
+        for (Edge edge : edges) {
             double val = solveOutput.estimatedLinkDelaysMs.get(edge);
             sb.append(String.format(
                     Locale.ROOT,
@@ -645,9 +547,7 @@ public final class ProbePlannerSolver {
         sb.append("\"numSwitches\":").append(r.switches.size()).append(',');
         sb.append("\"numLinks\":").append(r.edges.size()).append(',');
         sb.append("\"totalPackets\":").append(r.totalPackets).append(',');
-        sb.append("\"matrixRank\":").append(r.matrixRank).append(',');
-        sb.append("\"numUnknowns\":").append(r.numUnknowns).append(',');
-        sb.append("\"maxResidualMs\":").append(fmtNum(r.maxResidualMs, 6)).append(',');
+        sb.append("\"solvedLinks\":").append(r.estimatedLinkDelaysMs.size()).append(',');
         sb.append("\"estimatedCtrlDelayMs\":").append(fmtNum(r.estimatedCtrlDelayMs, 4)).append(',');
 
         // switches & deviceToAlias
@@ -673,7 +573,7 @@ public final class ProbePlannerSolver {
         // estimatedLinkDelaysMs (alias keys like "S1-S2") & estimatedDeviceLinkDelaysMs
         sb.append("\"estimatedLinkDelaysMs\":{");
         idx = 0;
-        for (Map.Entry<EdgeKey, Double> e : r.estimatedLinkDelaysMs.entrySet()) {
+        for (Map.Entry<Edge, Double> e : r.estimatedLinkDelaysMs.entrySet()) {
             if (idx++ > 0) {
                 sb.append(',');
             }
@@ -683,7 +583,7 @@ public final class ProbePlannerSolver {
 
         sb.append("\"estimatedDeviceLinkDelaysMs\":{");
         idx = 0;
-        for (Map.Entry<EdgeKey, Double> e : r.estimatedLinkDelaysMs.entrySet()) {
+        for (Map.Entry<Edge, Double> e : r.estimatedLinkDelaysMs.entrySet()) {
             if (idx++ > 0) {
                 sb.append(',');
             }
@@ -732,21 +632,22 @@ public final class ProbePlannerSolver {
         // brainGraph (directly compatible with brain/topo.py, brain/path.py, brain/flow.py!)
         sb.append("\"brainGraph\":{");
         int uIdx = 0;
-        for (Map.Entry<String, Map<String, BrainEdge>> uEntry : r.brainGraph.entrySet()) {
+        for (Map.Entry<String, Map<String, Edge>> uEntry : r.brainGraph.entrySet()) {
             if (uIdx++ > 0) {
                 sb.append(',');
             }
             sb.append(jsonStr(uEntry.getKey())).append(":{");
             int vIdx = 0;
-            for (Map.Entry<String, BrainEdge> vEntry : uEntry.getValue().entrySet()) {
+            for (Map.Entry<String, Edge> vEntry : uEntry.getValue().entrySet()) {
                 if (vIdx++ > 0) {
                     sb.append(',');
                 }
-                BrainEdge be = vEntry.getValue();
+                Edge edge = vEntry.getValue();
+                double weight = Math.max(MIN_BRAIN_WEIGHT_MS, r.estimatedLinkDelaysMs.get(edge));
                 sb.append(jsonStr(vEntry.getKey())).append(":{")
-                        .append("\"sport\":").append(be.sport).append(',')
-                        .append("\"dport\":").append(be.dport).append(',')
-                        .append("\"weight\":").append(fmtNum(be.weight, 4))
+                        .append("\"sport\":").append(edge.portOf(uEntry.getKey())).append(',')
+                        .append("\"dport\":").append(edge.portOf(vEntry.getKey())).append(',')
+                        .append("\"weight\":").append(fmtNum(weight, 4))
                         .append('}');
             }
             sb.append('}');
