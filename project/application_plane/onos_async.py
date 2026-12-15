@@ -313,11 +313,32 @@ async def fetch_plugin_link_delays() -> dict[tuple[str, str], float]:
     请求端点：GET http://{ONOS_HOST}:{ONOS_PORT}/onos/delay/links
     返回：{(src_dpid, dst_dpid): delay_ms}，可直接交给 delay.apply_delay_weights 注入 graph。
     """
-    # TODO(甲)：复用本模块现有的 aiohttp _SESSION（BasicAuth + 超时配置）：
-    #   1. 请求 GET {config.DELAY_PLUGIN_BASE}/links；
-    #   2. 非 2xx 或超时统一抛 OnosError，保持与 poll_loop 异常处理契约一致；
-    #   3. 将响应中的无向/有向链路时延归一化为 {(u_dpid, v_dpid): delay_ms, (v_dpid, u_dpid): delay_ms} 返回。
-    raise NotImplementedError("TODO(甲): 实现 fetch_plugin_link_delays")
+    # 1. 请求 GET {config.DELAY_PLUGIN_BASE}/links（_request 已带 BasicAuth + 超时，
+    #    非 2xx / 超时 / 非法 JSON 统一抛 OnosError，与 poll_loop 契约一致）。
+    payload = await _request("GET", f"{config.DELAY_PLUGIN_BASE}/links")
+    # 2. 兼容 {"links": [...]} 与直接列表两种结构。
+    raw_links = payload.get("links") if isinstance(payload, dict) else payload
+    if not isinstance(raw_links, list):
+        raise OnosError(
+            f"{config.DELAY_PLUGIN_BASE}/links: response has no 'links' list",
+            body=repr(payload)[:200],
+        )
+    # 3. 把无向/有向链路时延归一化为双向键 {(u, v): d, (v, u): d}，
+    #    供 delay.apply_delay_weights / topo.apply_link_delays 注入 graph。
+    result: dict[tuple[str, str], float] = {}
+    for item in raw_links:
+        if not isinstance(item, dict):
+            continue
+        src = item.get("src")
+        dst = item.get("dst")
+        delay = item.get("delayMs", item.get("delay_ms"))
+        if src is None or dst is None or delay is None:
+            continue
+        u, v = str(src), str(dst)
+        value = float(delay)
+        result[(u, v)] = value
+        result[(v, u)] = value
+    return result
 
 
 async def fetch_plugin_probing_report(
@@ -329,8 +350,18 @@ async def fetch_plugin_probing_report(
     - trigger_probe=True  -> POST {DELAY_PLUGIN_BASE}/probe（可选 ?sc=preferred_sc）
     - trigger_probe=False -> GET  {DELAY_PLUGIN_BASE}/report
     """
-    # TODO(甲)：复用本模块现有的 aiohttp _SESSION（BasicAuth + 超时配置）：
-    #   1. 按 trigger_probe 选择 POST /probe 或 GET /report；
-    #   2. 非 2xx、超时或非法 JSON 统一抛 OnosError；
-    #   3. 返回解析后的 report dict（含 roundId / topology / plan / measurements / result）。
-    raise NotImplementedError("TODO(甲): 实现 fetch_plugin_probing_report")
+    # 1. 按 trigger_probe 选择 POST /probe（可选 ?sc=preferred_sc）或 GET /report；
+    #    _request 已带 BasicAuth + 超时，非 2xx / 超时 / 非法 JSON 统一抛 OnosError。
+    if trigger_probe:
+        params = {"sc": preferred_sc} if preferred_sc else None
+        payload = await _request(
+            "POST", f"{config.DELAY_PLUGIN_BASE}/probe", params=params
+        )
+    else:
+        payload = await _request("GET", f"{config.DELAY_PLUGIN_BASE}/report")
+    # 2. 返回解析后的 report dict（含 roundId / topology / plan / measurements / result）。
+    if not isinstance(payload, dict):
+        raise OnosError(
+            "probing report is not a JSON object", body=repr(payload)[:200]
+        )
+    return payload
