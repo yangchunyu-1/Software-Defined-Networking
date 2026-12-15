@@ -34,37 +34,42 @@ _CATEGORY_LABELS: dict[str, str] = {
 
 
 def _load_brain_dijkstra():
-    """加载已有应用平面 brain/path.py 中的 dijkstra 函数。
+    """加载应用平面 project/application_plane/path.py（兼容旧 brain/path.py）中的 dijkstra 函数。
 
     兼容说明：
-    1. 支持从仓库根目录或任意子目录以包形式运行（自动定位仓库根目录）；
-    2. brain/path.py 使用了 Python 3.10+ 的 `dict | None` 注解但未声明
-       `from __future__ import annotations`；在不修改 brain/path.py 任何一行代码的前提下，
-       当运行环境为 Python 3.9 时自动启用 annotations 编译标志加载原文件。
+    1. 优先从上级目录 project/application_plane/path.py 加载，同时兼容旧版 brain/path.py；
+    2. path.py 使用了 Python 3.10+ 的 `dict | None` 注解但未声明 `from __future__ import annotations`；
+       在不修改 path.py 任何一行代码的前提下，当运行环境为 Python 3.9 时自动启用 annotations 编译标志加载原文件。
     """
-    repo_root = Path(__file__).resolve().parent.parent
-    repo_root_str = str(repo_root)
-    if repo_root_str not in sys.path:
-        sys.path.insert(0, repo_root_str)
-
-    try:
-        from brain.path import dijkstra
-        return dijkstra
-    except TypeError:
-        path_py = repo_root / "brain" / "path.py"
-        source = path_py.read_text(encoding="utf-8")
-        code = compile(
-            source,
-            str(path_py),
-            "exec",
-            flags=__future__.annotations.compiler_flag,
-            dont_inherit=True,
-        )
-        module = types.ModuleType("brain.path")
-        module.__file__ = str(path_py)
-        exec(code, module.__dict__)
-        sys.modules["brain.path"] = module
-        return module.dijkstra
+    app_plane_dir = Path(__file__).resolve().parent.parent
+    candidate_paths = [
+        ("path", app_plane_dir / "path.py", app_plane_dir),
+        ("brain.path", app_plane_dir / "brain" / "path.py", app_plane_dir),
+    ]
+    for mod_name, path_py, sys_dir in candidate_paths:
+        if not path_py.is_file():
+            continue
+        sys_dir_str = str(sys_dir)
+        if sys_dir_str not in sys.path:
+            sys.path.insert(0, sys_dir_str)
+        try:
+            mod = __import__(mod_name, fromlist=["dijkstra"])
+            return mod.dijkstra
+        except TypeError:
+            source = path_py.read_text(encoding="utf-8")
+            code = compile(
+                source,
+                str(path_py),
+                "exec",
+                flags=__future__.annotations.compiler_flag,
+                dont_inherit=True,
+            )
+            module = types.ModuleType(mod_name)
+            module.__file__ = str(path_py)
+            exec(code, module.__dict__)
+            sys.modules[mod_name] = module
+            return module.dijkstra
+    raise ModuleNotFoundError("Cannot locate application_plane/path.py or brain/path.py")
 
 
 def _normalize_delay_map(delay_map: dict[EdgeKey, float]) -> dict[EdgeKey, float]:

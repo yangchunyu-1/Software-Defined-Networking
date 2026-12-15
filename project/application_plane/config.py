@@ -24,6 +24,6 @@ FLOW_PRIORITY = 40000
 FLOW_TIMEOUT = 0
 FLOW_IS_PERMANENT = True
 
-# --- 控制平面主动探测时延插件 (com.synx.delay) 北向接口配置 ---
-DELAY_PLUGIN_BASE = f"http://{ONOS_HOST}:{ONOS_PORT}/onos/delay"
+# --- 控制平面主动探测时延插件 (com.synx.gwarp) 北向接口配置 ---
+DELAY_PLUGIN_BASE = f"http://{ONOS_HOST}:{ONOS_PORT}/onos/gwarp/probe"
 WEIGHT_MODE = "delay"  # "hop" = 按跳数 (weight=1)；"delay" = 按控制平面实测链路时延 (ms)

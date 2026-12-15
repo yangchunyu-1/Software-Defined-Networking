@@ -8,7 +8,7 @@ source "$HERE/env.sh"
 echo "== 1/5 准备工程目录：$WORK"
 mkdir -p "$WORK/gwarp"
 
-VENDORED_POM="$PROJ/gwarp/pom.xml"
+VENDORED_POM="$PROJ/pom.xml"
 if [ -f "$VENDORED_POM" ]; then
   echo "== 2/5 同步仓库内 $VENDORED_POM 到 $WORK/gwarp/pom.xml"
   cp -f "$VENDORED_POM" "$WORK/gwarp/pom.xml"
@@ -20,10 +20,10 @@ cd "$WORK/gwarp"
 echo "== 3/5 同步全部 Java 源码、WEB-INF 配置与 JUnit 单测"
 rm -rf src
 mkdir -p src/main/java
-cp -rf "$PROJ/gwarp/src/main/"* src/main/
-if [ -d "$PROJ/gwarp/src/test" ]; then
+cp -rf "$PROJ/src/main/"* src/main/
+if [ -d "$PROJ/src/test" ]; then
   mkdir -p src/test
-  cp -rf "$PROJ/gwarp/src/test/"* src/test/
+  cp -rf "$PROJ/src/test/"* src/test/
 fi
 
 echo "== 4/5 对齐 pom 里的应用元数据（onos.app.name 就是 app activate 认的名字）"

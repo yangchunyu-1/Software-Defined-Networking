@@ -3,7 +3,7 @@
 #    直接通过 `python3 -m probing_sim --real-onos --route-demo --verify` 驱动 ONOS 插件测时延并联动 brain/path.py 选路。
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
-REPO_ROOT=$(cd "$HERE/../.." && pwd)
+APP_PLANE_DIR=$(cd "$HERE/../../../application_plane" && pwd)
 source "$HERE/env.sh"
 
 SWITCHES=${SWITCHES:-15}
@@ -42,8 +42,8 @@ for _ in $(seq 1 40); do
 done
 [ -s "$TRUTH_JSON" ] || { echo "[FAIL] 拓扑未在预期时间内就绪"; exit 1; }
 
-echo "== [3/3] 执行 python3 -m probing_sim --real-onos --route-demo --verify ..."
-cd "$REPO_ROOT"
+echo "== [3/4] 执行 python3 -m probing_sim --real-onos --route-demo --verify ..."
+cd "$APP_PLANE_DIR"
 python3 -m probing_sim \
     --real-onos \
     --onos-url "http://${ONOS_HOST}:${ONOS_REST_PORT}" \
@@ -53,3 +53,14 @@ python3 -m probing_sim \
     --route-demo \
     --verify \
     --truth-json "$TRUTH_JSON"
+
+echo
+echo "== [4/4] 执行应用平面独立入口 python3 delay_cli.py --trigger --baseline --route-demo ..."
+python3 "$APP_PLANE_DIR/delay_cli.py" \
+    --onos-url "http://${ONOS_HOST}:${ONOS_REST_PORT}" \
+    --user "$ONOS_USER" \
+    --password "$ONOS_PASS" \
+    --trigger \
+    --rounds "$ROUNDS" \
+    --baseline "$TRUTH_JSON" \
+    --route-demo
