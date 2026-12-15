@@ -246,3 +246,12 @@ desktop.ini
 *~
 # Office 打开文档时的临时锁文件（labs/ 下的 docx 会生成）
 ~$*
+
+*.slide
+*.pptx
+docs/同子网与跨子网通信原理汇报/.slidep/commands.jsonl
+docs/同子网与跨子网通信原理汇报/
+*.png
+*.mp4
+docs/video_demo/generate_dataflow_video.py
+.slidep/commands.jsonl

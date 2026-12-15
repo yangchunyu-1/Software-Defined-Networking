@@ -199,3 +199,19 @@ def diff(prev: dict, cur: dict) -> dict:
         "hosts_moved": hosts_moved,
         "ts": time.time(),
     }
+
+
+def apply_link_delays(
+    graph: dict,
+    link_delays_ms: dict[tuple[str, str], float],
+) -> dict:
+    """返回一份新的图拷贝，将控制平面实测链路时延写入每条边的 weight 字段。
+
+    原图不被原地修改，返回的图可直接传入 path.dijkstra() 执行加权最低时延选路。
+    """
+    # TODO(甲) 步骤 1：深拷贝两层字典结构 {u: {v: dict(edge) for v, edge in nbrs.items()} for u, nbrs in graph.items()}。
+    # TODO(甲) 步骤 2：遍历每条有向边 (u, v)：
+    #   - 若 (u, v) 在 link_delays_ms 中且值 > 0，将 out[u][v]["weight"] 设为 float(delay_ms)；
+    #   - 否则保留原 weight，避免负权或缺失值破坏 Dijkstra。
+    # TODO(甲) 步骤 3：返回 out。
+    raise NotImplementedError("TODO(甲): 实现 apply_link_delays")
