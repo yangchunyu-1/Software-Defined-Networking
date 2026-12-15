@@ -33,7 +33,7 @@ HOST_IP=${HOST_IP:-10.0.0.2}      # h2，同网段真实主机，交给 proxyarp
 GW_MAC=${GW_MAC:-00:00:00:00:00:fa}
 
 # ---- 路径 ----
-PROJ=${PROJ:-/mnt/d/SDN/labs-osgi}   # 本仓库里的实验目录
+PROJ=${PROJ:-"$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"}   # gateway_arp 根目录
 WORK=${WORK:-$HOME/gwarp}            # onos-create-app 生成的工程目录
 EVID=${EVID:-$HOME/sdn-evidence}     # 证据（日志 / pcap / dump-flows）落盘位置
 

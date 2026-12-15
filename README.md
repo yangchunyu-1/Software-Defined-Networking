@@ -1,115 +1,110 @@
-# 软件定义网络（SDN）课程项目 · `SDN-new-version`
+# 软件定义网络（SDN）课程项目
 
-这是一个完整覆盖 **应用平面、控制平面、数据平面** 的 SDN 课程项目，当前已切换为 **Mininet + ONOS 2.7.0 真实环境（加分档完整闭环）**。
-
-在 `SDN-new-version` 分支上，我们保留了之前已实现的应用平面网络大脑（`brain/`）和跨网段网关代答插件（`labs-osgi/gwarp/`），并围绕「基于控制器主动发包的 15 交换机随机拓扑构建与链路时延测量」冻结了两套 **1:1 镜像对应** 的 `TODO` 接口骨架：
-- **控制平面 Java 插件**：`labs-osgi/delay/`（`com.synx.delay`）—— 真实 `Packet-Out / Packet-In` 周期性探测、解算、持久化与北向 REST 上报；
-- **Mininet 启动与展示工具**：`probing_sim/` —— 随机拉起 15 台 OVS 交换机（`TCLink` 真实内核时延）、拉取 ONOS 插件北向报告、按老师要求三段式打印，并支持无环境离线算法自测。
-
-> **核心原则**：接口一次冻结，不再反复推翻。三位组员（**甲、乙、丙**）各自打开自己负责的文件，按 `# TODO` / `// TODO` 注释填入实现即可并行开发。
+这是一个严格按 **SDN 三平面解耦** 组织的 **Mininet + ONOS 2.7.0 真实环境** 课程项目。根目录只保留 **`project/`**（全部项目代码）和 **`docs/`**（全部文档、实验指导书与汇报材料）两个文件夹。
 
 ---
 
-## 一、三平面整体架构图（Mininet + ONOS 真实环境）
+## 一、目录结构（彻底解耦）
+
+```text
+Software-Defined-Networking/
+├── README.md                              # 项目总入口
+├── project/                               # 【全部代码】严格按 SDN 三平面拆分
+│   ├── data_plane/                        # 1. 数据平面（Python · 甲负责）
+│   │   ├── topology_spec.py               #    冻结数据结构与 DPID 互转工具（已实现）
+│   │   ├── topology_generator.py          #    15 交换机随机连通环图生成与基线导出（TODO · 甲）
+│   │   ├── mininet_runner.py              #    Mininet + OVS OpenFlow13 + TCLink 启动器（TODO · 甲）
+│   │   └── tests/test_contracts.py        #    数据平面契约测试
+│   ├── control_plane/                     # 2. 控制平面（ONOS 2.7.0 Java 插件 · 乙/丙负责）
+│   │   ├── delay_probing/                 #    主动发包测时延插件 com.synx.delay (0x88b5)
+│   │   │   └── src/main/java/com/synx/delay/
+│   │   │       ├── DelayModels.java       #      冻结数据模型（已实现）
+│   │   │       ├── DelayProbeService.java #      OSGi 对外服务接口（已实现）
+│   │   │       ├── ProbePlanner.java      #      BFS 生成树与 M+1 满秩探测规划（TODO · 乙）
+│   │   │       ├── DelaySolver.java       #      线性方程组与最小二乘解算（TODO · 乙）
+│   │   │       ├── ProbePdu.java          #      自定义 20B 探测帧（TODO · 丙）
+│   │   │       ├── DelayProbeComponent.java #    周期发包、导向流表、RTT 采集（TODO · 丙）
+│   │   │       ├── DelayWebApplication.java #    JAX-RS 注册（已实现）
+│   │   │       └── DelayWebResource.java  #      北向 REST /report /links /probe（TODO · 丙）
+│   │   └── gateway_arp/                   #    跨网段虚拟网关 ARP 代答插件 com.synx.gwarp (0x0806，已保留)
+│   └── application_plane/                 # 3. 应用平面（Python · 网络大脑，原 brain/）
+│       ├── config.py                      #    统一环境与插件 REST 配置
+│       ├── onos_async.py                  #    北向 aiohttp 客户端（新增 2 个 TODO · 甲）
+│       ├── topo.py                        #    拓扑建模与 diff（新增 apply_link_delays TODO · 甲）
+│       ├── path.py                        #    加权 Dijkstra 最短路（已实现 · 乙）
+│       ├── flow.py                        #    流表下发与断链重算（已实现 · 乙）
+│       ├── delay_cli.py                   #    答辩三段式输出与跳数/时延选路对比 CLI（TODO · 丙）
+│       ├── main.py                        #    Sanic 服务与 WebSocket（已实现 · 丙）
+│       ├── static/index.html              #    前端拓扑可视化（已实现 · 丙）
+│       └── tests/                         #    单元与契约测试
+└── docs/                                  # 【全部文档与资料】与代码彻底分离
+    ├── 01_架构设计与协作接口契约.md         # 唯一协作契约 + 三人 TODO 清单
+    ├── 02_项目底层原理与答辩追问细节手册.md # 原理深挖与答辩追问标准答案
+    ├── 03_下周链路时延答辩大纲与思维链.md   # 11 页 PPT 大纲与真机演示流程
+    └── labs/                              # 10 份课程实验指导书（.docx）
+```
+
+> **三平面解耦铁律**：`data_plane/`、`control_plane/`、`application_plane/` 三者**互不直接 `import` 对方代码**，只通过 **OpenFlow 1.3 (`:6653`)** 和 **北向 HTTP REST (`:8181`)** 交互。
+
+---
+
+## 二、三平面通信架构图
 
 ```mermaid
 flowchart TB
-    subgraph APP["应用平面 —— 网络大脑 (brain/ + probing_sim/cli.py)"]
-        CLI["答辩展示 CLI (probing_sim/cli.py & output.py)"]
-        UI["前端拓扑可视化 (brain/static/index.html)"]
-        API["HTTP / WebSocket 服务 (brain/main.py)"]
-        TOPO["拓扑与时延权重 (brain/topo.py & delay.py)"]
-        PATH["加权 Dijkstra 最小时延选路 (brain/path.py)"]
-        FLOW["流表下发与断链重算 (brain/flow.py)"]
-        UI --> API
-        API --> TOPO
-        API --> PATH
-        API --> FLOW
+    subgraph APP["应用平面 project/application_plane/"]
+        CLI["delay_cli.py · 三段式输出与选路对比"]
+        MAIN["main.py + static/index.html · 可视化服务"]
+        PATH["path.py · 加权 Dijkstra"]
+        FLOW["flow.py · 流表下发与重算"]
+        RESTC["onos_async.py · 北向 aiohttp 客户端"]
+        MAIN --> PATH
+        MAIN --> FLOW
+        CLI --> PATH
+        RESTC --> MAIN
     end
 
-    subgraph CTRL["控制平面 —— ONOS 2.7.0 控制器与双 OSGi 插件"]
-        ONOS["ONOS 2.7.0 核心服务 (Device / Link / FlowRule / Packet)"]
-        DELAY_APP["主动探测测时延插件 (labs-osgi/delay · com.synx.delay)"]
-        GWARP_APP["跨网段网关 ARP 代答插件 (labs-osgi/gwarp · com.synx.gwarp)"]
-        DELAY_APP --> ONOS
-        GWARP_APP --> ONOS
+    subgraph CTRL["控制平面 project/control_plane/"]
+        ONOS["ONOS 2.7.0 控制器核心"]
+        DELAY["delay_probing/ · com.synx.delay (0x88b5)"]
+        GWARP["gateway_arp/ · com.synx.gwarp (0x0806)"]
+        DELAY --> ONOS
+        GWARP --> ONOS
     end
 
-    subgraph DATA["数据平面 —— 真实 Mininet + Open vSwitch"]
-        MN["15 台 OVS 交换机随机拓扑 (s1~s15, OpenFlow 1.3, TCLink 真实时延)"]
+    subgraph DATA["数据平面 project/data_plane/"]
+        MN["Mininet + 15 台 OVS 交换机 (OpenFlow 1.3, TCLink 真实时延)"]
     end
 
-    DELAY_APP -->|"北向 REST (:8181): /onos/delay/report & /links"| APP
+    DELAY -->|"北向 REST (:8181): /onos/delay/report & /links"| APP
     APP -->|"北向 REST (:8181): 触发探测 / POST 流表"| ONOS
-    ONOS -->|"南向 OpenFlow (:6653): Packet-Out (0x88b5) & FLOW_MOD"| MN
-    MN -->|"南向 OpenFlow (:6653): Packet-In (0x88b5 / 0x0806)"| ONOS
+    ONOS -->|"南向 OpenFlow (:6653): Packet-Out & FLOW_MOD"| MN
+    MN -->|"南向 OpenFlow (:6653): Packet-In"| ONOS
 ```
 
 ---
 
-## 二、仓库目录与代码状态总表
+## 三、文档导航
 
-| 目录 / 文件 | 所属平面 | 负责人 | 当前状态 | 说明 |
-| --- | --- | --- | --- | --- |
-| `brain/` | 应用平面 | 全组共用（保留） | **已实现，直接保留** | 拓扑感知、加权 Dijkstra、流表下发、Web 可视化 |
-| `brain/onos_async.py` | 应用平面 | **甲** | **新增 1 个 TODO** | 仅追加 `fetch_plugin_link_delays()` 拉取 `/onos/delay/links` |
-| `labs-osgi/gwarp/` | 控制平面 | **丙**（保留） | **已实现，直接保留** | ONOS 插件 `com.synx.gwarp`，跨网段虚拟网关 ARP 代答 |
-| `labs-osgi/delay/DelayModels.java` | 控制平面 | 全组冻结契约 | **已实现，禁止修改** | Java 版冻结数据模型、自然排序与 DPID 互转 |
-| `labs-osgi/delay/DelayProbeService.java` | 控制平面 | 全组冻结契约 | **已实现，禁止修改** | OSGi 对外服务接口 |
-| `labs-osgi/delay/DelayWebApplication.java` | 控制平面 | 全组冻结契约 | **已实现，禁止修改** | JAX-RS REST 注册入口 |
-| `labs-osgi/delay/ProbePlanner.java` | 控制平面 | **乙** | **TODO（3 个方法）** | 纯 JDK：BFS 生成树与 `M+1` 满秩发包规划 |
-| `labs-osgi/delay/DelaySolver.java` | 控制平面 | **乙** | **TODO（3 个方法）** | 纯 JDK：线性方程组建模与最小二乘求解 |
-| `labs-osgi/delay/ProbePdu.java` | 控制平面 | **丙** | **TODO（2 个方法）** | 自定义 20B 探测帧序列化与反序列化（`BasePacket`） |
-| `labs-osgi/delay/DelayProbeComponent.java` | 控制平面 | **丙** | **TODO（核心组件）** | 周期发包、导向流表（`PortNumber.IN_PORT`）、收包测 RTT、平滑持久化 |
-| `labs-osgi/delay/DelayWebResource.java` | 控制平面 | **丙** | **TODO（3 个接口）** | 北向 REST：`GET /report`、`GET /links`、`POST /probe` |
-| `probing_sim/models.py` | Python 工具层 | 全组冻结契约 | **已实现，禁止修改** | 与 Java `DelayModels` 1:1 对应的冻结数据结构 |
-| `probing_sim/topology.py` | Python 工具层 | **甲** | **TODO（5 个函数）** | 随机拓扑生成、**Mininet TCLink 拉起**、**ONOS 北向报告拉取**、导出 `brain` 图、离线 RTT 模拟 |
-| `probing_sim/planner.py` | Python 工具层 | **乙** | **TODO（3 个函数）** | `ProbePlanner.java` 的离线验证镜像 |
-| `probing_sim/solver.py` | Python 工具层 | **乙** | **TODO（3 个函数）** | `DelaySolver.java` 的离线验证镜像 |
-| `probing_sim/output.py` | Python 工具层 | **丙** | **TODO（2 个函数）** | 答辩三段式输出报告、跳数 vs 时延选路对比 |
-| `probing_sim/cli.py` | Python 工具层 | **丙** | **TODO（2 个函数）** | 统一命令行入口（拉起 Mininet / 拉取 ONOS / 离线自测） |
-| `probing_sim/tests/test_contracts.py` | 契约测试 | 全组共用 | **已实现，可直接跑** | 验证模型、DPID 转换与全部 15 个 Python 冻结签名 |
+1. [01_架构设计与协作接口契约.md](file:///d:/Software-Defined-Networking/docs/01_架构设计与协作接口契约.md) — 三人分工、全部 `TODO` 清单、REST 契约与四终端联调 SOP。
+2. [02_项目底层原理与答辩追问细节手册.md](file:///d:/Software-Defined-Networking/docs/02_项目底层原理与答辩追问细节手册.md) — `TCLink`、下三角满秩方程组、`(VLAN_VID, IN_PORT)` 零冲突、`PortNumber.IN_PORT`、`@Deactivate` 清理与双插件正交共存。
+3. [03_下周链路时延答辩大纲与思维链.md](file:///d:/Software-Defined-Networking/docs/03_下周链路时延答辩大纲与思维链.md) — 按甲、乙、丙编排的 11 页 PPT 逐页大纲与真机演示步骤。
 
 ---
 
-## 三、文档导航（全组只需要看这 3 份）
-
-1. [01_架构设计与协作接口契约.md](file:///d:/Software-Defined-Networking/docs/01_架构设计与协作接口契约.md)
-   - 看完直接开工：Python 与 Java 插件双侧 1:1 契约、甲乙丙各自 `TODO` 清单、以及 4 终端联调步骤。
-2. [02_项目底层原理与答辩追问细节手册.md](file:///d:/Software-Defined-Networking/docs/02_项目底层原理与答辩追问细节手册.md)
-   - 答辩防追问必读：讲透 `TCLink`、DPID/端口对齐、满秩下三角方程组、`VLAN_VID + IN_PORT` 无冲突流表、`PortNumber.IN_PORT` 原路折返、`ProbePdu` 序列化以及与 `gwarp` 插件正交共存原理。
-3. [03_下周链路时延答辩大纲与思维链.md](file:///d:/Software-Defined-Networking/docs/03_下周链路时延答辩大纲与思维链.md)
-   - 上台汇报直接照着讲：真实 Mininet + ONOS 加分档的完整因果思维链与 11 页 PPT 分工大纲（甲 1–4 页、乙 5–8 页、丙 9–11 页）。
-
----
-
-## 四、常用命令速查
-
-### 1. 接口契约自检（无需启动 Mininet/ONOS）
+## 四、常用命令
 
 ```bash
-python3 -m unittest probing_sim/tests/test_contracts.py -v
-```
+# 1. 契约自检（无需启动 Mininet / ONOS）
+python3 -m unittest discover -s project/data_plane/tests -p "test_*.py" -v
+python3 -m unittest project/application_plane/tests/test_delay_contracts.py -v
 
-### 2. 编译并部署 ONOS 测时延插件（`labs-osgi/delay`）
+# 2. 编译测时延插件（Maven）
+cd project/control_plane/delay_probing && mvn -q -B clean install -Dmaven.test.skip=true
 
-```bash
-cd labs-osgi/delay && mvn -q -B clean install -Dmaven.test.skip=true
-# 通过 REST 热部署并激活（示例）：
-curl -u karaf:karaf -X POST -H 'Content-Type: application/octet-stream' \
-     --data-binary @target/delay-1.0.oar \
-     "http://127.0.0.1:8181/onos/v1/applications?activate=true"
-```
+# 3. 终端 A：拉起随机 15 台 OVS 交换机与真实 TCLink 时延
+sudo python3 -m project.data_plane --switches 15 --baseline-out /tmp/mininet_baseline.json
 
-### 3. 启动真实 15 交换机随机拓扑并输出答辩报告（TODO 完成后）
-
-```bash
-# 终端 A：拉起随机 15 台 OVS 交换机并注入真实 TCLink 时延
-sudo python3 -m probing_sim --start-mininet --verify-file /tmp/mn_truth.json
-
-# 终端 B：触发插件真实发包探测，拉取北向报告并打印三段式答辩输出 + 误差校验 + 选路对比
-python3 -m probing_sim --onos-url http://127.0.0.1:8181 --trigger --verify-file /tmp/mn_truth.json --route-demo
-
-# 离线自测（无 Mininet/ONOS 环境时快速验证乙的算法）
-python3 -m probing_sim --offline-sim --verify --route-demo
+# 4. 终端 B：触发插件真实探测，拉取北向报告并打印答辩三段式输出 + 基线对比 + 选路对比
+python3 project/application_plane/delay_cli.py --trigger --baseline /tmp/mininet_baseline.json --route-demo
 ```

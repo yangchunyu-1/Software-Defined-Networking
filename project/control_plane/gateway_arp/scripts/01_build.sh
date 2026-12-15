@@ -9,7 +9,7 @@ echo "== 1/5 准备工程目录：$WORK"
 mkdir -p "$WORK"
 cd "$WORK"
 
-VENDORED_POM="$PROJ/gwarp/pom.xml"
+VENDORED_POM="$PROJ/pom.xml"
 
 if [ -d "$WORK/gwarp" ]; then
   echo "== 2/5 工程已存在，跳过生成（要重来就 rm -rf $WORK/gwarp）"
@@ -42,7 +42,7 @@ fi
 
 cd "$WORK/gwarp"
 echo "== 3/5 注入 GwArpComponent.java，移除模板自带的 AppComponent.java"
-SRC="$PROJ/gwarp/src/main/java/com/synx/gwarp/GwArpComponent.java"
+SRC="$PROJ/src/main/java/com/synx/gwarp/GwArpComponent.java"
 [ -f "$SRC" ] || { echo "找不到 $SRC"; exit 1; }
 mkdir -p src/main/java/com/synx/gwarp
 cp "$SRC" src/main/java/com/synx/gwarp/GwArpComponent.java
