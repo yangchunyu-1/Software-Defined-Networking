@@ -1,9 +1,12 @@
 """负责人：丙（控制平面插件与展示层）—— 步骤 4 结构化答辩输出与选路对比。
 
-输出要求严格对齐老师指定的三类必显信息：
-1. 发包总数与依次编号（Packet 1、Packet 2……）
-2. 每条探测路径的完整交换机序列与实测 RTT（ONOS -> Sx -> ... -> ONOS, RTTk = ... ms）
-3. 全网每一对相邻交换机之间的单条链路时延（link_delay(Si, Sj) = ... ms）
+在 Mininet + ONOS 真实环境下：
+- 本模块消费从 ONOS 插件北向 REST 接口 GET /onos/delay/report 拉回的实测数据；
+- 输出要求严格对齐老师指定的三类必显信息：
+  1. 发包总数与依次编号（Packet 1、Packet 2……）
+  2. 每条探测路径的完整交换机序列与实测 RTT（ONOS -> Sx -> ... -> ONOS, RTTk = ... ms）
+  3. 全网每一对相邻交换机之间的单条链路时延（link_delay(Si, Sj) = ... ms）
+- 若通过 --verify-file 传入 Mininet TCLink 真值，则并列打印核对误差。
 """
 
 from __future__ import annotations

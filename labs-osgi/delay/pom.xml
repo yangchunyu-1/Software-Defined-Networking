@@ -1,0 +1,124 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  delay：基于主动发包的链路时延测量 ONOS 插件（ONOS 2.7.0 OSGi bundle + REST WAB）
+
+  架构定位：
+    - 与 labs-osgi/gwarp/（com.synx.gwarp 跨网段虚拟网关 ARP 代答插件）并列；
+    - 使用自定义 EtherType 0x88b5（与 ARP 0x0806、IPv4 0x0800 完全隔离，互不冲突）；
+    - 对外暴露北向 REST 接口：
+        GET  /onos/delay/report  —— 返回完整探测拓扑、探测包路径、实测 RTT 与解算时延
+        GET  /onos/delay/links   —— 返回精简带权链路时延表供应用平面 brain/ 拉取
+        POST /onos/delay/probe   —— 立即触发一轮真实 Packet-Out 探测并返回最新报告
+-->
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <parent>
+        <groupId>org.onosproject</groupId>
+        <artifactId>onos-dependencies</artifactId>
+        <version>2.7.0</version>
+    </parent>
+
+    <groupId>com.synx</groupId>
+    <artifactId>delay</artifactId>
+    <version>1.0</version>
+    <packaging>bundle</packaging>
+
+    <description>Active Probing Link Delay Estimator: periodic Packet-Out RTT probing and linear-system delay solving.</description>
+    <url>https://github.com/yangchunyu-1/Software-Defined-Networking</url>
+
+    <properties>
+        <onos.app.name>com.synx.delay</onos.app.name>
+        <onos.app.title>Active Probing Link Delay Estimator</onos.app.title>
+        <onos.app.origin>SYNX</onos.app.origin>
+        <onos.app.category>Monitoring</onos.app.category>
+        <onos.app.url>http://onosproject.org</onos.app.url>
+        <onos.app.readme>Periodically probes active topology links via Packet-Out/Packet-In and reports solved link delays via REST.</onos.app.readme>
+        <web.context>/onos/delay</web.context>
+    </properties>
+
+    <dependencies>
+        <dependency>
+            <groupId>org.onosproject</groupId>
+            <artifactId>onos-api</artifactId>
+            <version>${onos.version}</version>
+            <scope>provided</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.onosproject</groupId>
+            <artifactId>onlab-osgi</artifactId>
+            <version>${onos.version}</version>
+            <scope>provided</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.onosproject</groupId>
+            <artifactId>onlab-misc</artifactId>
+            <version>${onos.version}</version>
+            <scope>provided</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.onosproject</groupId>
+            <artifactId>onlab-rest</artifactId>
+            <version>${onos.version}</version>
+            <scope>provided</scope>
+        </dependency>
+        <dependency>
+            <groupId>javax.ws.rs</groupId>
+            <artifactId>javax.ws.rs-api</artifactId>
+            <version>2.1.1</version>
+            <scope>provided</scope>
+        </dependency>
+        <dependency>
+            <groupId>com.fasterxml.jackson.core</groupId>
+            <artifactId>jackson-databind</artifactId>
+            <scope>provided</scope>
+        </dependency>
+        <dependency>
+            <groupId>com.fasterxml.jackson.core</groupId>
+            <artifactId>jackson-annotations</artifactId>
+            <scope>provided</scope>
+        </dependency>
+        <dependency>
+            <groupId>com.fasterxml.jackson.core</groupId>
+            <artifactId>jackson-core</artifactId>
+            <scope>provided</scope>
+        </dependency>
+    </dependencies>
+
+    <build>
+        <resources>
+            <resource>
+                <directory>src/main/resources</directory>
+            </resource>
+            <resource>
+                <directory>src/main/webapp</directory>
+            </resource>
+        </resources>
+        <plugins>
+            <plugin>
+                <groupId>org.onosproject</groupId>
+                <artifactId>onos-maven-plugin</artifactId>
+            </plugin>
+            <plugin>
+                <groupId>org.apache.felix</groupId>
+                <artifactId>maven-bundle-plugin</artifactId>
+                <extensions>true</extensions>
+                <configuration>
+                    <instructions>
+                        <Web-ContextPath>${web.context}</Web-ContextPath>
+                        <Import-Package>*,org.glassfish.jersey.servlet</Import-Package>
+                    </instructions>
+                </configuration>
+            </plugin>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-checkstyle-plugin</artifactId>
+                <configuration>
+                    <skip>true</skip>
+                </configuration>
+            </plugin>
+        </plugins>
+    </build>
+</project>

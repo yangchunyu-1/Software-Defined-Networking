@@ -34,6 +34,7 @@ __all__ = [
     "post_flow",
     "delete_flow",
     "set_port_state",
+    "fetch_plugin_link_delays",
 ]
 
 # ⚠ 实测（ONOS 2.7.0）：GET 带 Content-Type: application/json 会被 JAX-RS 回 415。
@@ -303,3 +304,16 @@ async def set_port_state(device_id: str, port_id: str, enabled: bool) -> bool:
         "POST", path, json_body={"enabled": bool(enabled)}, expect_json=False
     )
     return True
+
+
+async def fetch_plugin_link_delays() -> dict[tuple[str, str], float]:
+    """从控制平面 com.synx.delay 插件北向接口拉取最新实测链路时延权重。
+
+    请求端点：GET http://{ONOS_HOST}:{ONOS_PORT}/onos/delay/links
+    返回：{(src_dpid, dst_dpid): delay_ms}，可直接交给 delay.apply_delay_weights 注入 graph。
+    """
+    # TODO(甲)：复用本模块现有的 aiohttp _SESSION（BasicAuth + 超时配置）：
+    #   1. 请求 GET http://{config.ONOS_HOST}:{config.ONOS_PORT}/onos/delay/links；
+    #   2. 非 2xx 或超时统一抛 OnosError，保持与 poll_loop 异常处理契约一致；
+    #   3. 将响应中的无向/有向链路时延归一化为 {(u_dpid, v_dpid): delay_ms, (v_dpid, u_dpid): delay_ms} 返回。
+    raise NotImplementedError("TODO(甲): 实现 fetch_plugin_link_delays")

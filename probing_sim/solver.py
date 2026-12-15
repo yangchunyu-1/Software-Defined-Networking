@@ -1,4 +1,9 @@
-"""负责人：乙（核心算法与决策层）—— 步骤 3 RTT 线性方程组建模与单跳时延解算。
+"""负责人：乙（核心算法与决策层）—— 步骤 3 RTT 线性方程组建模与单跳时延解算（Python 离线校验镜像）。
+
+说明：
+- 在 Mininet + ONOS 真实环境中，同样的方程组求解由 ONOS 插件内的 Java 类
+  labs-osgi/delay/src/main/java/com/synx/delay/DelaySolver.java 执行；
+- 本文件保留完全一致的函数契约，用于无 Mininet/ONOS 环境下的快速单元测试与结果交叉核验。
 
 设计要点：
 - 全部使用 Python 标准库实现，零第三方依赖（无需 numpy）；

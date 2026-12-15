@@ -19,8 +19,10 @@ from .models import (
     ProbePlan,
     RTTMeasurement,
     TopologyGraph,
+    dpid_to_switch,
     normalize_edge,
     switch_sort_key,
+    switch_to_dpid,
 )
 
 __all__ = [
@@ -29,6 +31,8 @@ __all__ = [
     "EdgeKey",
     "switch_sort_key",
     "normalize_edge",
+    "switch_to_dpid",
+    "dpid_to_switch",
     "TopologyGraph",
     "GroundTruthNetwork",
     "ProbePacketSpec",

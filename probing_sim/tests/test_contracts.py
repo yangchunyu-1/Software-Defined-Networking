@@ -17,12 +17,15 @@ import unittest
 from probing_sim import (
     CONTROL_NODE,
     DEFAULT_SWITCH_COUNT,
+    TopologyGraph,
     cli,
+    dpid_to_switch,
     normalize_edge,
     output,
     planner,
     solver,
     switch_sort_key,
+    switch_to_dpid,
     topology,
 )
 
@@ -47,6 +50,25 @@ class TestFrozenModelsAndSignatures(unittest.TestCase):
         with self.assertRaises(ValueError):
             normalize_edge("", "S2")
 
+    def test_switch_dpid_conversion_and_topology_defaults(self) -> None:
+        self.assertEqual(switch_to_dpid("S1"), "of:0000000000000001")
+        self.assertEqual(switch_to_dpid("S15"), "of:000000000000000f")
+        self.assertEqual(dpid_to_switch("of:000000000000000f"), "S15")
+        self.assertEqual(dpid_to_switch("s3"), "S3")
+        with self.assertRaises(ValueError):
+            switch_to_dpid("invalid")
+        with self.assertRaises(ValueError):
+            dpid_to_switch("of:xyz")
+
+        topo = TopologyGraph(
+            switches=["S1", "S2"],
+            edges=[("S1", "S2")],
+            adjacency={"S1": ["S2"], "S2": ["S1"]},
+            controller_switch="S1",
+        )
+        self.assertEqual(topo.dpid_map, {})
+        self.assertEqual(topo.port_map, {})
+
     def test_frozen_function_signatures(self) -> None:
         expected_signatures = {
             # 甲：topology.py
@@ -66,6 +88,18 @@ class TestFrozenModelsAndSignatures(unittest.TestCase):
             topology.export_to_brain_graph: [
                 "topology",
                 "link_delays_ms",
+            ],
+            topology.run_mininet_topology: [
+                "network",
+                "controller_ip",
+                "controller_port",
+                "ground_truth_out",
+                "hold_cli",
+            ],
+            topology.fetch_onos_delay_report: [
+                "onos_url",
+                "auth",
+                "trigger_probe",
             ],
             # 乙：planner.py & solver.py
             planner.build_bfs_spanning_tree: ["topology"],

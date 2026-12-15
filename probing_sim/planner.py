@@ -1,4 +1,9 @@
-"""负责人：乙（核心算法与决策层）—— 步骤 2 主动发包策略规划。
+"""负责人：乙（核心算法与决策层）—— 步骤 2 主动发包策略规划（Python 离线校验镜像）。
+
+说明：
+- 在 Mininet + ONOS 真实环境中，同样的规划逻辑由 ONOS 插件内的 Java 类
+  labs-osgi/delay/src/main/java/com/synx/delay/ProbePlanner.java 执行；
+- 本文件保留完全一致的函数契约，用于无 Mininet/ONOS 环境下的快速单元测试与结果交叉核验。
 
 硬性约束：
 - 本模块所有函数只接收公开的 TopologyGraph，严禁导入或接收 GroundTruthNetwork。
