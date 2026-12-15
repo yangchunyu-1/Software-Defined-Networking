@@ -700,48 +700,40 @@ public class GwArpComponent implements ProbeService {
                     aliasToDevice.put(alias.toUpperCase(), devId);
                 }
 
-                // 记录真实有向物理端口：directedPorts[u][v] = {sport, dport}
-                Set<String> switchSet = new HashSet<>(switches);
-                Map<String, Map<String, long[]>> rawDirected = new HashMap<>();
+                // 只保留两个方向均已发现且端口对应的物理链路
+                Map<String, Map<String, Edge>> discovered = new HashMap<>();
+                for (String sw : switches) {
+                    discovered.put(sw, new HashMap<>());
+                }
                 for (Link link : linkService.getActiveLinks()) {
                     if (link.type() != Link.Type.DIRECT || link.state() != Link.State.ACTIVE) {
                         continue;
                     }
                     String u = link.src().deviceId().toString();
                     String v = link.dst().deviceId().toString();
-                    if (!switchSet.contains(u) || !switchSet.contains(v) || u.equals(v)) {
+                    if (!discovered.containsKey(u) || !discovered.containsKey(v) || u.equals(v)) {
                         continue;
                     }
-                    long sport = link.src().port().toLong();
-                    long dport = link.dst().port().toLong();
-                    rawDirected.computeIfAbsent(u, k -> new HashMap<>()).put(v, new long[]{sport, dport});
+                    Edge edge = ProbePlannerSolver.normalizeEdge(u, v,
+                            link.src().port().toLong(), link.dst().port().toLong(), deviceToAlias);
+                    discovered.get(u).put(v, edge);
                 }
 
-                // 仅纳管双向均已发现的物理链路，组装归一化无向边集合与邻接表
-                Map<String, Map<String, long[]>> directedPorts = new LinkedHashMap<>();
-                Map<String, List<String>> adjacency = new LinkedHashMap<>();
-                for (String sw : switches) {
-                    directedPorts.put(sw, new LinkedHashMap<>());
-                    adjacency.put(sw, new ArrayList<>());
-                }
-                Set<EdgeKey> edgeSet = new HashSet<>();
+                List<Edge> orderedEdges = new ArrayList<>();
                 for (String u : switches) {
-                    Map<String, long[]> nbrs = rawDirected.getOrDefault(u, Collections.emptyMap());
-                    for (Map.Entry<String, long[]> entry : nbrs.entrySet()) {
-                        String v = entry.getKey();
-                        Map<String, long[]> revMap = rawDirected.getOrDefault(v, Collections.emptyMap());
-                        if (!revMap.containsKey(u)) {
+                    for (Edge edge : discovered.get(u).values()) {
+                        if (!u.equals(edge.u)) {
                             continue;
                         }
-                        directedPorts.get(u).put(v, entry.getValue());
-                        adjacency.get(u).add(v);
-                        edgeSet.add(ProbePlannerSolver.normalizeEdge(u, v, deviceToAlias));
+                        Edge reverse = discovered.get(edge.v).get(u);
+                        if (reverse != null && edge.uPort == reverse.uPort && edge.vPort == reverse.vPort) {
+                            orderedEdges.add(edge);
+                        }
                     }
-                    adjacency.get(u).sort(ProbePlannerSolver::compareSwitchId);
                 }
-
-                List<EdgeKey> orderedEdges = new ArrayList<>(edgeSet);
                 Collections.sort(orderedEdges);
+                Map<String, Map<String, Edge>> adjacency =
+                        ProbePlannerSolver.buildAdjacency(switches, orderedEdges);
 
                 // 2. 解析或随机挑选单点探测进出交换机 Sc
                 String scDevice = resolveControllerSwitch(preferredSc, seed, switches, aliasToDevice);
@@ -753,7 +745,7 @@ public class GwArpComponent implements ProbeService {
                 );
 
                 // 4. 构建全部临时 OpenFlow 1.3 探测规则并批量安装
-                List<FlowRule> probeRules = buildCampaignFlowRules(runId, packets, directedPorts);
+                List<FlowRule> probeRules = buildCampaignFlowRules(runId, packets, adjacency);
                 log.info("[GwArp][{}] PROBE-START runId={} switches={} links={} packets={} Sc={}({}) rules={} rounds={}",
                         instanceId, runId, switches.size(), orderedEdges.size(),
                         packets.size(), scAlias, scDevice, probeRules.size(), rounds);
@@ -763,7 +755,7 @@ public class GwArpComponent implements ProbeService {
                     // 给 OVS 流表落地留一个极短安全窗口，再做 1 轮不计时的快径预热（消除首包 megaflow upcall 毛刺）
                     sleepQuietly(40L);
                     for (ProbePacketPlan pkt : packets) {
-                        sendSingleProbe(runId, pkt, 0, directedPorts, perPacketTimeoutMs, false);
+                        sendSingleProbe(runId, pkt, 0, adjacency, perPacketTimeoutMs, false);
                     }
 
                     // 5. 正式执行 rounds 轮计时测量（每轮按 Packet 1..K 依次采样，降低并发排队自干扰）
@@ -775,7 +767,7 @@ public class GwArpComponent implements ProbeService {
                     for (int roundIdx = 1; roundIdx <= rounds; roundIdx++) {
                         for (ProbePacketPlan pkt : packets) {
                             double rttMs = sendSingleProbe(
-                                    runId, pkt, roundIdx, directedPorts, perPacketTimeoutMs, true
+                                    runId, pkt, roundIdx, adjacency, perPacketTimeoutMs, true
                             );
                             samplesByPacket.get(pkt.packetId).add(rttMs);
                         }
@@ -795,10 +787,6 @@ public class GwArpComponent implements ProbeService {
                             orderedEdges, packets, measurements, deviceToAlias
                     );
 
-                    Map<String, Map<String, BrainEdge>> brainGraph =
-                            ProbePlannerSolver.buildBrainWeightedGraph(
-                                    switches, directedPorts, solved.estimatedLinkDelaysMs, deviceToAlias
-                            );
 
                     String report = ProbePlannerSolver.formatProbingReport(
                             switches, deviceToAlias, orderedEdges, scDevice, seed, rounds,
@@ -821,7 +809,7 @@ public class GwArpComponent implements ProbeService {
                             measurements,
                             solved.estimatedCtrlDelayMs,
                             solved.estimatedLinkDelaysMs,
-                            brainGraph,
+                            adjacency,
                             report
                     );
                     this.latestResult = campaignResult;
@@ -862,7 +850,7 @@ public class GwArpComponent implements ProbeService {
         private List<FlowRule> buildCampaignFlowRules(
                 int runId,
                 List<ProbePacketPlan> packets,
-                Map<String, Map<String, long[]>> directedPorts
+                Map<String, Map<String, Edge>> adjacency
         ) {
             List<FlowRule> rules = new ArrayList<>();
             for (ProbePacketPlan pkt : packets) {
@@ -892,12 +880,12 @@ public class GwArpComponent implements ProbeService {
                 for (int idx = 2; idx <= m; idx++) {
                     String prevSw = path.get(idx - 1);
                     String curSw = path.get(idx);
-                    long[] prevToCur = directedPorts.get(prevSw).get(curSw);
+                    Edge prevToCur = adjacency.get(prevSw).get(curSw);
                     if (prevToCur == null) {
                         throw new IllegalStateException("Missing link ports for " + prevSw + " -> " + curSw);
                     }
                     // prev -> cur 的 dst.port 就是 cur 上连接 prev 的入端口
-                    PortNumber inPort = PortNumber.portNumber(prevToCur[1]);
+                    PortNumber inPort = PortNumber.portNumber(prevToCur.portOf(curSw));
 
                     TrafficSelector selector = DefaultTrafficSelector.builder()
                             .matchEthType(ETH_TYPE_PROBE)
@@ -912,11 +900,11 @@ public class GwArpComponent implements ProbeService {
                                 .build();
                     } else {
                         String nextSw = path.get(idx + 1);
-                        long[] curToNext = directedPorts.get(curSw).get(nextSw);
+                        Edge curToNext = adjacency.get(curSw).get(nextSw);
                         if (curToNext == null) {
                             throw new IllegalStateException("Missing link ports for " + curSw + " -> " + nextSw);
                         }
-                        PortNumber rawOutPort = PortNumber.portNumber(curToNext[0]);
+                        PortNumber rawOutPort = PortNumber.portNumber(curToNext.portOf(curSw));
                         // OpenFlow 1.3 硬约束：出端口等于入端口时必须使用保留虚端口 OFPP_IN_PORT
                         PortNumber effectiveOut = rawOutPort.equals(inPort)
                                 ? PortNumber.IN_PORT
@@ -993,7 +981,7 @@ public class GwArpComponent implements ProbeService {
                 int runId,
                 ProbePacketPlan pkt,
                 int roundIdx,
-                Map<String, Map<String, long[]>> directedPorts,
+                Map<String, Map<String, Edge>> adjacency,
                 long timeoutMs,
                 boolean strictOnTimeout
         ) {
@@ -1005,8 +993,8 @@ public class GwArpComponent implements ProbeService {
                 outPort = PortNumber.TABLE;
             } else {
                 String secondSwitch = path.get(2);
-                long[] scToSecond = directedPorts.get(path.get(1)).get(secondSwitch);
-                outPort = PortNumber.portNumber(scToSecond[0]);
+                Edge scToSecond = adjacency.get(path.get(1)).get(secondSwitch);
+                outPort = PortNumber.portNumber(scToSecond.portOf(path.get(1)));
             }
 
             String key = pendingKey(runId, pkt.packetId, roundIdx);

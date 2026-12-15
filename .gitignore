@@ -254,4 +254,4 @@ docs/同子网与跨子网通信原理汇报/
 *.png
 *.mp4
 docs/video_demo/generate_dataflow_video.py
-.slidep/commands.jsonl
+.slidep/

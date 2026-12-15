@@ -1,8 +1,7 @@
 package com.synx.gwarp;
 
-import com.synx.gwarp.ProbeService.BrainEdge;
 import com.synx.gwarp.ProbeService.DelaySolveOutput;
-import com.synx.gwarp.ProbeService.EdgeKey;
+import com.synx.gwarp.ProbeService.Edge;
 import com.synx.gwarp.ProbeService.ProbeCampaignResult;
 import com.synx.gwarp.ProbeService.ProbeMeasurement;
 import com.synx.gwarp.ProbeService.ProbePacketPlan;
@@ -107,7 +106,7 @@ public final class ProbePlannerSolver {
     /**
      * 归一化无向链路端点并拒绝自环。
      */
-    public static EdgeKey normalizeEdge(String u, String v, Map<String, String> aliasMap) {
+    public static Edge normalizeEdge(String u, String v, long uPort, long vPort, Map<String, String> aliasMap) {
         if (u == null || v == null || u.trim().isEmpty() || v.trim().isEmpty()) {
             throw new IllegalArgumentException("Edge endpoints must be non-empty");
         }
@@ -117,18 +116,20 @@ public final class ProbePlannerSolver {
             throw new IllegalArgumentException("Self-loop edge is not allowed: " + left);
         }
         if (compareSwitchId(left, right) <= 0) {
-            return new EdgeKey(
+            return new Edge(
                     left,
                     right,
                     resolveAlias(left, aliasMap),
-                    resolveAlias(right, aliasMap)
+                    resolveAlias(right, aliasMap),
+                    uPort, vPort
             );
         }
-        return new EdgeKey(
+        return new Edge(
                 right,
                 left,
                 resolveAlias(right, aliasMap),
-                resolveAlias(left, aliasMap)
+                resolveAlias(left, aliasMap),
+                vPort, uPort
         );
     }
 
@@ -140,12 +141,12 @@ public final class ProbePlannerSolver {
     }
 
     /**
-     * 基于 BFS 生成树 + 基本环路规划 K = M + 1 个满秩主动探测包。
+     * 基于 BFS 生成树 + 基本环路规划 K = M + 1 个主动探测包。
      */
     public static List<ProbePacketPlan> planProbingPaths(
             List<String> switches,
-            List<EdgeKey> edges,
-            Map<String, List<String>> adjacency,
+            List<Edge> edges,
+            Map<String, Map<String, Edge>> adjacency,
             String controllerSwitch,
             Map<String, String> deviceToAlias
     ) {
@@ -156,13 +157,12 @@ public final class ProbePlannerSolver {
             throw new IllegalArgumentException("Controller switch not in topology: " + controllerSwitch);
         }
 
-        List<EdgeKey> orderedEdges = new ArrayList<>(edges);
+        List<Edge> orderedEdges = new ArrayList<>(edges);
         Collections.sort(orderedEdges);
 
         Map<String, String> parentMap = new LinkedHashMap<>();
         List<String> bfsOrder = new ArrayList<>();
-        List<EdgeKey> treeEdges = new ArrayList<>();
-        Set<EdgeKey> treeEdgeSet = new HashSet<>();
+        Set<Edge> treeEdgeSet = new HashSet<>();
 
         Deque<String> queue = new ArrayDeque<>();
         parentMap.put(controllerSwitch, null);
@@ -172,16 +172,14 @@ public final class ProbePlannerSolver {
         while (!queue.isEmpty()) {
             String cur = queue.poll();
             List<String> neighbors = new ArrayList<>(
-                    adjacency.getOrDefault(cur, Collections.emptyList())
+                    adjacency.get(cur).keySet()
             );
             neighbors.sort(ProbePlannerSolver::compareSwitchId);
             for (String nxt : neighbors) {
                 if (!parentMap.containsKey(nxt)) {
                     parentMap.put(nxt, cur);
                     bfsOrder.add(nxt);
-                    EdgeKey te = normalizeEdge(cur, nxt, deviceToAlias);
-                    treeEdges.add(te);
-                    treeEdgeSet.add(te);
+                    treeEdgeSet.add(adjacency.get(cur).get(nxt));
                     queue.add(nxt);
                 }
             }
@@ -194,8 +192,8 @@ public final class ProbePlannerSolver {
             );
         }
 
-        List<EdgeKey> chordEdges = new ArrayList<>();
-        for (EdgeKey e : orderedEdges) {
+        List<Edge> chordEdges = new ArrayList<>();
+        for (Edge e : orderedEdges) {
             if (!treeEdgeSet.contains(e)) {
                 chordEdges.add(e);
             }
@@ -221,7 +219,7 @@ public final class ProbePlannerSolver {
             }
             fullDevPath.add(CONTROL_NODE);
 
-            EdgeKey unlocked = normalizeEdge(parentMap.get(target), target, deviceToAlias);
+            Edge unlocked = adjacency.get(parentMap.get(target)).get(target);
             packets.add(new ProbePacketPlan(
                     nextId++,
                     CAT_TREE,
@@ -232,7 +230,7 @@ public final class ProbePlannerSolver {
         }
 
         // Packet N+1 .. M+1: 非树边基本环路包
-        for (EdgeKey chord : chordEdges) {
+        for (Edge chord : chordEdges) {
             List<String> pathU = traceTreePath(parentMap, controllerSwitch, chord.u);
             List<String> pathV = traceTreePath(parentMap, controllerSwitch, chord.v);
             List<String> fullDevPath = new ArrayList<>(pathU.size() + pathV.size() + 2);
@@ -296,7 +294,7 @@ public final class ProbePlannerSolver {
      * 按 BFS 顺序先解树边，再解基本环路中的非树边。
      */
     public static DelaySolveOutput solveLinkDelays(
-            List<EdgeKey> edges,
+            List<Edge> edges,
             List<ProbePacketPlan> packets,
             List<ProbeMeasurement> measurements,
             Map<String, String> deviceToAlias
@@ -308,7 +306,7 @@ public final class ProbePlannerSolver {
             }
         }
 
-        Map<EdgeKey, Double> delays = new LinkedHashMap<>();
+        Map<Edge, Double> delays = new LinkedHashMap<>();
         Map<String, Double> treeRtt = new HashMap<>();
         Double controlRtt = null;
         for (ProbePacketPlan packet : packets) {
@@ -327,7 +325,7 @@ public final class ProbePlannerSolver {
                 continue;
             }
 
-            EdgeKey edge = packet.targetEdge;
+            Edge edge = packet.targetEdge;
             double delay;
             if (CAT_TREE.equals(packet.category)) {
                 // 往返路径的中点是子节点，父子 RTT 之差包含两次目标链路
@@ -356,7 +354,7 @@ public final class ProbePlannerSolver {
         if (controlRtt == null) {
             throw new IllegalStateException("Missing calibration packet");
         }
-        Set<EdgeKey> expected = new HashSet<>(edges);
+        Set<Edge> expected = new HashSet<>(edges);
         if (!expected.equals(delays.keySet())) {
             expected.removeAll(delays.keySet());
             throw new IllegalStateException("Link coverage mismatch, missing links: " + expected);
@@ -380,30 +378,15 @@ public final class ProbePlannerSolver {
         return 0.5 * (copy.get(n / 2 - 1) + copy.get(n / 2));
     }
 
-    /**
-     * 构建兼容应用平面 {@code brain/} 的真实端口带权图（权重带非负下界保护，直接兼容 Dijkstra + flow.py）。
-     */
-    public static Map<String, Map<String, BrainEdge>> buildBrainWeightedGraph(
-            List<String> switches,
-            Map<String, Map<String, long[]>> directedPorts,
-            Map<EdgeKey, Double> estimatedLinkDelaysMs,
-            Map<String, String> deviceToAlias
-    ) {
-        Map<String, Map<String, BrainEdge>> graph = new LinkedHashMap<>();
+    /** 两个方向共享同一条物理链路 */
+    public static Map<String, Map<String, Edge>> buildAdjacency(List<String> switches, List<Edge> edges) {
+        Map<String, Map<String, Edge>> graph = new LinkedHashMap<>();
         for (String sw : switches) {
             graph.put(sw, new LinkedHashMap<>());
         }
-        for (Map.Entry<String, Map<String, long[]>> entry : directedPorts.entrySet()) {
-            String u = entry.getKey();
-            Map<String, BrainEdge> outMap = graph.computeIfAbsent(u, k -> new LinkedHashMap<>());
-            for (Map.Entry<String, long[]> nbrEntry : entry.getValue().entrySet()) {
-                String v = nbrEntry.getKey();
-                long[] spDp = nbrEntry.getValue();
-                EdgeKey ek = normalizeEdge(u, v, deviceToAlias);
-                double rawDelay = estimatedLinkDelaysMs.getOrDefault(ek, 1.0);
-                double safeWeight = Math.max(MIN_BRAIN_WEIGHT_MS, rawDelay);
-                outMap.put(v, new BrainEdge(spDp[0], spDp[1], safeWeight));
-            }
+        for (Edge edge : edges) {
+            graph.get(edge.u).put(edge.v, edge);
+            graph.get(edge.v).put(edge.u, edge);
         }
         return graph;
     }
@@ -414,7 +397,7 @@ public final class ProbePlannerSolver {
     public static String formatProbingReport(
             List<String> switches,
             Map<String, String> deviceToAlias,
-            List<EdgeKey> edges,
+            List<Edge> edges,
             String controllerSwitchDevice,
             Integer seed,
             int rounds,
@@ -501,7 +484,7 @@ public final class ProbePlannerSolver {
                 CONTROL_NODE, scAlias, solveOutput.estimatedCtrlDelayMs
         ));
 
-        for (EdgeKey edge : edges) {
+        for (Edge edge : edges) {
             double val = solveOutput.estimatedLinkDelaysMs.get(edge);
             sb.append(String.format(
                     Locale.ROOT,
@@ -590,7 +573,7 @@ public final class ProbePlannerSolver {
         // estimatedLinkDelaysMs (alias keys like "S1-S2") & estimatedDeviceLinkDelaysMs
         sb.append("\"estimatedLinkDelaysMs\":{");
         idx = 0;
-        for (Map.Entry<EdgeKey, Double> e : r.estimatedLinkDelaysMs.entrySet()) {
+        for (Map.Entry<Edge, Double> e : r.estimatedLinkDelaysMs.entrySet()) {
             if (idx++ > 0) {
                 sb.append(',');
             }
@@ -600,7 +583,7 @@ public final class ProbePlannerSolver {
 
         sb.append("\"estimatedDeviceLinkDelaysMs\":{");
         idx = 0;
-        for (Map.Entry<EdgeKey, Double> e : r.estimatedLinkDelaysMs.entrySet()) {
+        for (Map.Entry<Edge, Double> e : r.estimatedLinkDelaysMs.entrySet()) {
             if (idx++ > 0) {
                 sb.append(',');
             }
@@ -649,21 +632,22 @@ public final class ProbePlannerSolver {
         // brainGraph (directly compatible with brain/topo.py, brain/path.py, brain/flow.py!)
         sb.append("\"brainGraph\":{");
         int uIdx = 0;
-        for (Map.Entry<String, Map<String, BrainEdge>> uEntry : r.brainGraph.entrySet()) {
+        for (Map.Entry<String, Map<String, Edge>> uEntry : r.brainGraph.entrySet()) {
             if (uIdx++ > 0) {
                 sb.append(',');
             }
             sb.append(jsonStr(uEntry.getKey())).append(":{");
             int vIdx = 0;
-            for (Map.Entry<String, BrainEdge> vEntry : uEntry.getValue().entrySet()) {
+            for (Map.Entry<String, Edge> vEntry : uEntry.getValue().entrySet()) {
                 if (vIdx++ > 0) {
                     sb.append(',');
                 }
-                BrainEdge be = vEntry.getValue();
+                Edge edge = vEntry.getValue();
+                double weight = Math.max(MIN_BRAIN_WEIGHT_MS, r.estimatedLinkDelaysMs.get(edge));
                 sb.append(jsonStr(vEntry.getKey())).append(":{")
-                        .append("\"sport\":").append(be.sport).append(',')
-                        .append("\"dport\":").append(be.dport).append(',')
-                        .append("\"weight\":").append(fmtNum(be.weight, 4))
+                        .append("\"sport\":").append(edge.portOf(uEntry.getKey())).append(',')
+                        .append("\"dport\":").append(edge.portOf(vEntry.getKey())).append(',')
+                        .append("\"weight\":").append(fmtNum(weight, 4))
                         .append('}');
             }
             sb.append('}');
