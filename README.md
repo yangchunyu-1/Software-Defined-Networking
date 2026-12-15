@@ -16,7 +16,7 @@ SDN/
 │   │   ├── mininet_runner.py                  #    Mininet + OVS OpenFlow13 + TCLink 启动器（TODO · 甲）
 │   │   └── tests/                             #    数据平面契约测试
 │   ├── control_plane/                         # 2. 控制平面（ONOS 2.7.0 Java 插件 · 丙负责）
-│   │   └── gateway_arp/                       #    一体化 OSGi 插件 com.synx.gwarp（已实现并真机跑通）
+│   │   └── gateway_arp/                       #    一体化 OSGi 插件 com.synx.gwarp
 │   │       ├── pom.xml                        #      Maven OSGi WAB 打包配置（Web-ContextPath: /onos/gwarp）
 │   │       ├── README.md                      #      插件编译、部署与 E4 / 主动探测实测记录
 │   │       ├── src/main/java/com/synx/gwarp/  #      核心源码（ARP代答 / IPv4需求上报 / 0x88b5主动测时延 / REST）
@@ -30,7 +30,7 @@ SDN/
 │       ├── flow.py                            #    流表下发、Make-Before-Break 断链重算（已实现 · 乙）
 │       ├── delay_cli.py                       #    应用平面北向时延展示与选路对比独立 CLI（已实现 · 丙）
 │       ├── main.py                            #    Sanic HTTP/WebSocket 服务与 5s 轮询主循环（已实现 · 丙）
-│       ├── static/                            #    前端拓扑可视化页面（index.html）
+│       ├── static/                            #    前端拓扑可视化页面
 │       └── tests/                             #    单元、契约与端到端测试（含 samples/、tools/）
 └── docs/                                      # 【全部文档与资料】与代码彻底分离
     ├── 01_架构设计与协作接口契约.md             # 协作契约与模块分工
