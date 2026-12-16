@@ -24,6 +24,8 @@ import org.onosproject.net.flow.FlowRuleOperationsContext;
 import org.onosproject.net.flow.FlowRuleService;
 import org.onosproject.net.flow.TrafficSelector;
 import org.onosproject.net.flow.TrafficTreatment;
+import org.onosproject.net.link.LinkEvent;
+import org.onosproject.net.link.LinkListener;
 import org.onosproject.net.link.LinkService;
 import org.onosproject.net.packet.DefaultOutboundPacket;
 import org.onosproject.net.packet.InboundPacket;
@@ -62,10 +64,14 @@ import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 
@@ -93,6 +99,8 @@ import java.util.concurrent.atomic.AtomicLong;
         "probeControllerSwitch=",
         "probeRounds=5",
         "probeTimeoutMs=800",
+        "topoDebounceMs=800",
+        "autoReprobeOnTopoChange=true",
 })
 public class GwArpComponent implements ProbeService {
 
@@ -114,6 +122,9 @@ public class GwArpComponent implements ProbeService {
     private static final String PROP_PROBE_SC = "probeControllerSwitch";
     private static final String PROP_PROBE_ROUNDS = "probeRounds";
     private static final String PROP_PROBE_TIMEOUT_MS = "probeTimeoutMs";
+    private static final String PROP_TOPO_DEBOUNCE_MS = "topoDebounceMs";
+    private static final String PROP_AUTO_REPROBE = "autoReprobeOnTopoChange";
+    private static final int MAX_PROBE_RETRIES = 3;
 
     private static final String DEFAULT_BRAIN_URL = "http://host.docker.internal:8000";
     private static final long DEFAULT_TTL_MS = 3000L;
@@ -155,6 +166,21 @@ public class GwArpComponent implements ProbeService {
     private String probeControllerSwitch = "";
     private int probeRounds = 5;
     private long probeTimeoutMs = 800L;
+    private long topoDebounceMs = 800L;
+    private boolean autoReprobeOnTopoChange = true;
+
+    /** ONOS 原生链路事件监听器与防抖调度器（常驻开启，拓扑变更即触发回调与缓存失效）。 */
+    private InternalLinkListener linkListener;
+    private ScheduledExecutorService topoDebounceExecutor;
+    private final Object debounceLock = new Object();
+    private ScheduledFuture<?> pendingDebounceTask;
+    private final AtomicLong topologyVersion = new AtomicLong(0);
+    private final AtomicLong lastProbedTopoVersion = new AtomicLong(-1);
+    private final AtomicLong topoEventCount = new AtomicLong(0);
+    private final AtomicLong autoReprobeCount = new AtomicLong(0);
+    private final AtomicLong abortRetryCount = new AtomicLong(0);
+    private volatile long lastTopoEventMs = 0L;
+    private volatile String lastTopoEvent = "none";
 
     /** IPv4 punt 是否已经 requestPackets，用于 @Modified 时幂等地开/关。 */
     private boolean ipRequested = false;
@@ -195,13 +221,22 @@ public class GwArpComponent implements ProbeService {
         processor = new InternalPacketProcessor();
         packetService.addProcessor(processor, PacketProcessor.director(processorTier));
 
+        topoDebounceExecutor = Executors.newSingleThreadScheduledExecutor(r -> {
+            Thread t = new Thread(r, "gwarp-topo-debounce");
+            t.setDaemon(true);
+            return t;
+        });
+        linkListener = new InternalLinkListener();
+        linkService.addListener(linkListener);
+
         log.info("[GwArp][{}] ACTIVE appId={} punt=eth_type=0x0806/priority={} "
                         + "processor=director({}) gatewayIps={} gatewayMac={}",
                 instanceId, appId, PacketPriority.HIGH.priorityValue(), processorTier, gatewayIps, gatewayMac);
         log.info("[GwArp][{}] DEMAND enabled={} brainUrl={} ttl={}ms ipPunt=eth_type=0x0800/priority={}",
                 instanceId, demandEnabled, brainUrl, demandTtlMs, PacketPriority.REACTIVE.priorityValue());
-        log.info("[GwArp][{}] PROBE ready eth_type=0x88b5 rest=/onos/gwarp/probe/run defaultRounds={}",
-                instanceId, probeRounds);
+        log.info("[GwArp][{}] PROBE ready eth_type=0x88b5 rest=/onos/gwarp/probe/run defaultRounds={} "
+                        + "linkListener=ON debounce={}ms autoReprobe={}",
+                instanceId, probeRounds, topoDebounceMs, autoReprobeOnTopoChange);
     }
 
     @Modified
@@ -222,6 +257,20 @@ public class GwArpComponent implements ProbeService {
 
     @Deactivate
     protected void deactivate() {
+        if (linkListener != null) {
+            linkService.removeListener(linkListener);
+            linkListener = null;
+        }
+        synchronized (debounceLock) {
+            if (pendingDebounceTask != null) {
+                pendingDebounceTask.cancel(false);
+                pendingDebounceTask = null;
+            }
+        }
+        if (topoDebounceExecutor != null) {
+            topoDebounceExecutor.shutdownNow();
+            topoDebounceExecutor = null;
+        }
         probeMeasurer.cancelAllPending();
         // 与 @Activate 严格成对：漏掉任一，重装后会出现两个处理器 / 残留 punt 规则
         if (processor != null) {
@@ -279,6 +328,15 @@ public class GwArpComponent implements ProbeService {
         st.put("demandEnabled", demandEnabled);
         st.put("brainUrl", brainUrl);
         st.put("probeEthType", "0x88b5");
+        st.put("linkListenerActive", linkListener != null);
+        st.put("topoDebounceMs", topoDebounceMs);
+        st.put("autoReprobeOnTopoChange", autoReprobeOnTopoChange);
+        st.put("topologyVersion", topologyVersion.get());
+        st.put("topoEventCount", topoEventCount.get());
+        st.put("autoReprobeCount", autoReprobeCount.get());
+        st.put("abortRetryCount", abortRetryCount.get());
+        st.put("lastTopoEventMs", lastTopoEventMs);
+        st.put("lastTopoEvent", lastTopoEvent);
         ProbeCampaignResult latest = probeMeasurer.latestResult;
         st.put("hasProbeResult", latest != null);
         if (latest != null) {
@@ -383,6 +441,21 @@ public class GwArpComponent implements ProbeService {
             } catch (NumberFormatException e) {
                 log.warn("[GwArp] probeTimeoutMs 解析失败: {}", pTimeout);
             }
+        }
+        String debounce = asCsv(props.get(PROP_TOPO_DEBOUNCE_MS));
+        if (debounce != null && !debounce.trim().isEmpty()) {
+            try {
+                long d = Long.parseLong(debounce.trim());
+                if (d >= 50) {
+                    topoDebounceMs = d;
+                }
+            } catch (NumberFormatException e) {
+                log.warn("[GwArp] topoDebounceMs 解析失败: {}", debounce);
+            }
+        }
+        String autoReprobe = asCsv(props.get(PROP_AUTO_REPROBE));
+        if (autoReprobe != null && !autoReprobe.trim().isEmpty()) {
+            autoReprobeOnTopoChange = Boolean.parseBoolean(autoReprobe.trim());
         }
     }
 
@@ -599,6 +672,110 @@ public class GwArpComponent implements ProbeService {
     }
 
     /**
+     * ONOS 原生链路事件监听器（常驻开启）：
+     * <p>一旦感知到 DIRECT 链路的新增、更新或断开，立即递增拓扑版本号、使旧缓存失效、
+     * 截停正在进行中的脏探测，并通过单线程防抖调度器在拓扑静默 {@code topoDebounceMs} 后
+     * 自动重新执行一次完整链路时延探测。</p>
+     */
+    private class InternalLinkListener implements LinkListener {
+
+        @Override
+        public void event(LinkEvent event) {
+            if (event == null || event.subject() == null) {
+                return;
+            }
+            Link link = event.subject();
+            if (link.type() != Link.Type.DIRECT) {
+                return;
+            }
+            LinkEvent.Type type = event.type();
+            if (type != LinkEvent.Type.LINK_ADDED
+                    && type != LinkEvent.Type.LINK_REMOVED
+                    && type != LinkEvent.Type.LINK_UPDATED) {
+                return;
+            }
+
+            long ver = topologyVersion.incrementAndGet();
+            topoEventCount.incrementAndGet();
+            lastTopoEventMs = System.currentTimeMillis();
+            String summary = type.name() + " " + link.src().deviceId() + ":" + link.src().port()
+                    + "->" + link.dst().deviceId() + ":" + link.dst().port();
+            lastTopoEvent = summary;
+            log.info("[GwArp][{}] LINK-EVENT ver={} {}", instanceId, ver, summary);
+
+            // 1. 立即失效旧缓存，若当前正在探测则瞬间唤醒并截停本轮探测
+            probeMeasurer.onTopologyChanged(ver, summary);
+
+            // 2. 防抖调度：连续事件不断重置定时器，静默 topoDebounceMs 后再统一回调
+            scheduleDebouncedTopoCallback(ver, summary);
+        }
+    }
+
+    private void scheduleDebouncedTopoCallback(long triggerVer, String summary) {
+        ScheduledExecutorService exec = this.topoDebounceExecutor;
+        if (exec == null || exec.isShutdown()) {
+            return;
+        }
+        synchronized (debounceLock) {
+            if (pendingDebounceTask != null && !pendingDebounceTask.isDone()) {
+                pendingDebounceTask.cancel(false);
+            }
+            long delayMs = Math.max(50L, topoDebounceMs);
+            pendingDebounceTask = exec.schedule(
+                    () -> onTopologySettled(triggerVer, summary),
+                    delayMs,
+                    TimeUnit.MILLISECONDS
+            );
+        }
+    }
+
+    private void onTopologySettled(long triggerVer, String summary) {
+        long currentVer = topologyVersion.get();
+        if (currentVer != triggerVer) {
+            return;
+        }
+        log.info("[GwArp][{}] TOPO-DEBOUNCED ver={} settledAfter={}ms autoReprobe={} lastEvent={}",
+                instanceId, currentVer, topoDebounceMs, autoReprobeOnTopoChange, summary);
+        if (!autoReprobeOnTopoChange) {
+            return;
+        }
+        if (lastProbedTopoVersion.get() == currentVer && probeMeasurer.latestResult != null) {
+            log.info("[GwArp][{}] AUTO-REPROBE skipped: ver={} already probed", instanceId, currentVer);
+            return;
+        }
+        if (!deviceService.getAvailableDevices(Device.Type.SWITCH).iterator().hasNext()) {
+            log.info("[GwArp][{}] AUTO-REPROBE skipped: no available switches", instanceId);
+            return;
+        }
+        try {
+            String effectiveSc = probeControllerSwitch.isEmpty() ? null : probeControllerSwitch;
+            ProbeCampaignResult res = probeMeasurer.executeCampaignIfStale(
+                    currentVer, effectiveSc, null, probeRounds, probeTimeoutMs
+            );
+            if (res == null) {
+                log.info("[GwArp][{}] AUTO-REPROBE skipped under lock: ver={} already probed",
+                        instanceId, currentVer);
+                return;
+            }
+            long count = autoReprobeCount.incrementAndGet();
+            log.info("[GwArp][{}] AUTO-REPROBE-DONE count={} ver={} switches={} links={} duration={}ms",
+                    instanceId, count, currentVer, res.switches.size(), res.edges.size(), res.durationMs);
+        } catch (IllegalStateException e) {
+            log.warn("[GwArp][{}] AUTO-REPROBE skipped/failed (ver={}): {}",
+                    instanceId, currentVer, e.getMessage());
+        } catch (RuntimeException e) {
+            log.warn("[GwArp][{}] AUTO-REPROBE unexpected error (ver={}): {}",
+                    instanceId, currentVer, e.toString());
+        }
+    }
+
+    private static final class TopologyChangedException extends RuntimeException {
+        TopologyChangedException(String message) {
+            super(message);
+        }
+    }
+
+    /**
      * 真机主动发包（Packet-Out）链路时延测量引擎。
      *
      * <p>工作流：</p>
@@ -617,8 +794,22 @@ public class GwArpComponent implements ProbeService {
 
         private final Object campaignLock = new Object();
         private final AtomicInteger runSequence = new AtomicInteger(0);
+        private final AtomicBoolean probing = new AtomicBoolean(false);
         private final Map<String, CompletableFuture<Long>> pendingFutures = new ConcurrentHashMap<>();
         private volatile ProbeCampaignResult latestResult = null;
+
+        void onTopologyChanged(long newVersion, String reason) {
+            // 拓扑变化后旧时延权重图立即失效，避免应用平面读到已断链的陈旧缓存
+            this.latestResult = null;
+            if (probing.get()) {
+                TopologyChangedException abort = new TopologyChangedException(
+                        "拓扑变更 (ver=" + newVersion + "): " + reason
+                );
+                for (CompletableFuture<Long> f : pendingFutures.values()) {
+                    f.completeExceptionally(abort);
+                }
+            }
+        }
 
         void cancelAllPending() {
             for (CompletableFuture<Long> f : pendingFutures.values()) {
@@ -666,6 +857,24 @@ public class GwArpComponent implements ProbeService {
             return out;
         }
 
+        ProbeCampaignResult executeCampaignIfStale(
+                long expectedTopoVersion,
+                String preferredSc,
+                Integer seed,
+                int rounds,
+                long perPacketTimeoutMs
+        ) {
+            synchronized (campaignLock) {
+                if (topologyVersion.get() != expectedTopoVersion) {
+                    return null;
+                }
+                if (lastProbedTopoVersion.get() == expectedTopoVersion && latestResult != null) {
+                    return null;
+                }
+                return executeCampaignLocked(preferredSc, seed, rounds, perPacketTimeoutMs);
+            }
+        }
+
         ProbeCampaignResult executeCampaign(
                 String preferredSc,
                 Integer seed,
@@ -673,7 +882,63 @@ public class GwArpComponent implements ProbeService {
                 long perPacketTimeoutMs
         ) {
             synchronized (campaignLock) {
+                return executeCampaignLocked(preferredSc, seed, rounds, perPacketTimeoutMs);
+            }
+        }
+
+        private ProbeCampaignResult executeCampaignLocked(
+                String preferredSc,
+                Integer seed,
+                int rounds,
+                long perPacketTimeoutMs
+        ) {
+                for (int attempt = 1; attempt <= MAX_PROBE_RETRIES; attempt++) {
+                    try {
+                        return executeCampaignOnce(preferredSc, seed, rounds, perPacketTimeoutMs);
+                    } catch (TopologyChangedException tce) {
+                        abortRetryCount.incrementAndGet();
+                        log.warn("[GwArp][{}] PROBE-ABORTED-TOPO-CHANGE attempt={}/{} reason={}",
+                                instanceId, attempt, MAX_PROBE_RETRIES, tce.getMessage());
+                        if (attempt == MAX_PROBE_RETRIES) {
+                            throw new IllegalStateException(
+                                    "探测期间拓扑持续抖动，已达到最大重试次数 (" + MAX_PROBE_RETRIES
+                                            + ")，请待网络稳定后重试: " + tce.getMessage()
+                            );
+                        }
+                        waitForTopologyQuiet();
+                    }
+                }
+                throw new IllegalStateException("探测失败");
+        }
+
+        private void waitForTopologyQuiet() {
+            long quietWindowMs = Math.max(100L, topoDebounceMs);
+            long deadline = System.currentTimeMillis() + quietWindowMs * 4;
+            while (System.currentTimeMillis() < deadline) {
+                long verBefore = topologyVersion.get();
+                sleepQuietly(quietWindowMs);
+                if (topologyVersion.get() == verBefore) {
+                    return;
+                }
+            }
+        }
+
+        private void ensureTopologyUnchanged(long startTopoVersion) {
+            if (topologyVersion.get() != startTopoVersion) {
+                throw new TopologyChangedException(
+                        "探测期间拓扑版本号变化 (" + startTopoVersion + " -> " + topologyVersion.get() + ")"
+                );
+            }
+        }
+
+        private ProbeCampaignResult executeCampaignOnce(
+                String preferredSc,
+                Integer seed,
+                int rounds,
+                long perPacketTimeoutMs
+        ) {
                 final long startWallMs = System.currentTimeMillis();
+                final long startTopoVersion = topologyVersion.get();
                 final int runId = (runSequence.incrementAndGet() & 0x7fff);
 
                 // 1. 读取当前在线交换机与双向 ACTIVE DIRECT 链路
@@ -751,10 +1016,13 @@ public class GwArpComponent implements ProbeService {
                         packets.size(), scAlias, scDevice, probeRules.size(), rounds);
 
                 applyRulesWithBarrier(probeRules, true);
+                probing.set(true);
                 try {
                     // 给 OVS 流表落地留一个极短安全窗口，再做 1 轮不计时的快径预热（消除首包 megaflow upcall 毛刺）
                     sleepQuietly(40L);
+                    ensureTopologyUnchanged(startTopoVersion);
                     for (ProbePacketPlan pkt : packets) {
+                        ensureTopologyUnchanged(startTopoVersion);
                         sendSingleProbe(runId, pkt, 0, adjacency, perPacketTimeoutMs, false);
                     }
 
@@ -766,13 +1034,16 @@ public class GwArpComponent implements ProbeService {
 
                     for (int roundIdx = 1; roundIdx <= rounds; roundIdx++) {
                         for (ProbePacketPlan pkt : packets) {
+                            ensureTopologyUnchanged(startTopoVersion);
                             double rttMs = sendSingleProbe(
                                     runId, pkt, roundIdx, adjacency, perPacketTimeoutMs, true
                             );
+                            ensureTopologyUnchanged(startTopoVersion);
                             samplesByPacket.get(pkt.packetId).add(rttMs);
                         }
                     }
 
+                    ensureTopologyUnchanged(startTopoVersion);
                     List<ProbeMeasurement> measurements = new ArrayList<>(packets.size());
                     for (ProbePacketPlan pkt : packets) {
                         List<Double> samples = samplesByPacket.get(pkt.packetId);
@@ -812,17 +1083,19 @@ public class GwArpComponent implements ProbeService {
                             adjacency,
                             report
                     );
+                    ensureTopologyUnchanged(startTopoVersion);
                     this.latestResult = campaignResult;
+                    lastProbedTopoVersion.set(startTopoVersion);
                     log.info("[GwArp][{}] PROBE-DONE runId={} duration={}ms ctrlDelay={}ms solvedLinks={}/{}",
                             instanceId, runId, durationMs,
                             String.format("%.3f", solved.estimatedCtrlDelayMs),
                             solved.estimatedLinkDelaysMs.size(), orderedEdges.size());
                     return campaignResult;
                 } finally {
-                    // 7. 无论成功或超时异常，立即撤销全部临时探测流表，绝不污染交换机常规转发
+                    probing.set(false);
+                    // 7. 无论成功、拓扑截停或超时异常，立即撤销全部临时探测流表，绝不污染交换机常规转发
                     applyRulesWithBarrier(probeRules, false);
                 }
-            }
         }
 
         private String resolveControllerSwitch(
@@ -1045,6 +1318,9 @@ public class GwArpComponent implements ProbeService {
                 Thread.currentThread().interrupt();
                 throw new IllegalStateException("探测等待被中断", e);
             } catch (ExecutionException e) {
+                if (e.getCause() instanceof TopologyChangedException) {
+                    throw (TopologyChangedException) e.getCause();
+                }
                 throw new IllegalStateException("探测回收异常: " + e.getCause(), e);
             } finally {
                 pendingFutures.remove(key);

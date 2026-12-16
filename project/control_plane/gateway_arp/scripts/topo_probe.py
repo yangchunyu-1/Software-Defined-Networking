@@ -97,6 +97,7 @@ def main():
     ap.add_argument("--truth-out", default="", help="可选将 TCLink 设定真值单独写入 JSON")
     ap.add_argument("--skip-probe", action="store_true", help="仅启动并等待拓扑收敛，交由外部 delay_cli.py 触发探测")
     ap.add_argument("--hold", type=int, default=0, help="保持 Mininet 拓扑存活秒数")
+    ap.add_argument("--break-non-tree", action="store_true", help="首次探测后随机断开一条非树边，验证 LinkListener 防抖自动重测")
     args = ap.parse_args()
 
     os.environ["no_proxy"] = os.environ["NO_PROXY"] = "*"
@@ -217,6 +218,67 @@ def main():
 
         if len(leaked_probe_flows) != 0:
             sys.exit(4)
+
+        if args.break_non_tree:
+            non_tree = [
+                m.get("targetEdge")
+                for m in probe_res.get("measurements", [])
+                if m.get("category") == "fundamental_cycle" and m.get("targetEdge")
+            ]
+            if not non_tree:
+                print("[FAIL] 当前拓扑没有非树边可供断链实验")
+                sys.exit(5)
+            rng_fault = random.Random(args.seed if args.seed is not None else 2026)
+            victim = rng_fault.choice(non_tree)
+            u_alias, v_alias = victim.split("-")
+            u_sw = "s" + u_alias[1:]
+            v_sw = "s" + v_alias[1:]
+            _, st_before = http_json("GET", base_gwarp + "/status", args.user, args.pwd)
+            print("\n============================================================")
+            print("[FAULT-TEST] 随机选中非树边 %s (%s <-> %s)，执行断链..." % (victim, u_sw, v_sw))
+            print("  断链前 status: topoVersion=%s, topoEventCount=%s, autoReprobeCount=%s, latestNumLinks=%s"
+                  % (st_before.get("topologyVersion"), st_before.get("topoEventCount"),
+                     st_before.get("autoReprobeCount"), st_before.get("latestNumLinks")))
+            net.configLinkStatus(u_sw, v_sw, "down")
+
+            # 等待 ONOS LinkListener 感知断链 + 防抖窗口到期 + 自动重测完成
+            recovered = None
+            for _ in range(25):
+                time.sleep(0.6)
+                try:
+                    code_after, delays_after = http_json("GET", base_gwarp + "/probe/delays", args.user, args.pwd)
+                    if code_after == 200 and delays_after.get("numLinks") == len(edges) - 1:
+                        recovered = delays_after
+                        break
+                except urllib.error.HTTPError as he:
+                    # 404 表示断链后旧缓存已立即失效、正在防抖/重测中
+                    if he.code == 404:
+                        continue
+                except Exception:
+                    pass
+
+            if recovered is None:
+                print("[FAIL] 断链后未在预期时间内收到 LinkListener 防抖自动重测的新结果")
+                sys.exit(6)
+
+            _, st_after = http_json("GET", base_gwarp + "/status", args.user, args.pwd)
+            print("[FAULT-OK] LinkListener + 防抖自动重测成功！")
+            print("  断链后 status: topoVersion=%s, topoEventCount=%s, autoReprobeCount=%s, latestNumLinks=%s"
+                  % (st_after.get("topologyVersion"), st_after.get("topoEventCount"),
+                     st_after.get("autoReprobeCount"), st_after.get("latestNumLinks")))
+            print("  断链后新权重图链路数: %d (原 %d), 已解算: %d, 断链边 %s 是否已移除: %s"
+                  % (recovered.get("numLinks"), len(edges), recovered.get("solvedLinks"),
+                     victim, victim not in recovered.get("estimatedLinkDelaysMs", {})))
+
+            time.sleep(0.8)
+            _, flows_after = http_json("GET", base_v1 + "/flows", args.user, args.pwd)
+            leaked_after = [
+                f for f in flows_after.get("flows", [])
+                if "88b5" in json.dumps(f).lower()
+            ]
+            print("[FAULT-CLEANUP] 断链自动重测后残留 0x88b5 临时流表数: %d" % len(leaked_after))
+            if len(leaked_after) != 0:
+                sys.exit(7)
     finally:
         net.stop()
         os.system("mn -c >/dev/null 2>&1")
