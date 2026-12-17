@@ -147,9 +147,8 @@ def format_probing_report(report: dict, baseline: dict | None = None) -> str:
         plan_packets = {int(p["packetId"]): p for p in (plan_obj.get("packets") or [])}
         est_raw = res_obj.get("estimatedLinkDelaysMs") or res_obj.get("estimated_link_delays_ms") or {}
         est_ctrl = float(res_obj.get("estimatedCtrlDelayMs", res_obj.get("estimated_ctrl_delay_ms", 0.0)))
-        matrix_rank = int(res_obj.get("matrixRank", res_obj.get("matrix_rank", 0)))
-        num_unknowns = int(res_obj.get("numUnknowns", res_obj.get("num_unknowns", 0)))
-        max_residual = float(res_obj.get("maxResidualMs", res_obj.get("max_residual_ms", 0.0)))
+        solved_links = int(res_obj.get("solvedLinks", len(est_raw)))
+        total_links = int(report.get("numLinks", len(est_raw)))
     else:
         dev_to_alias = report.get("deviceToAlias") or {}
         switches = sorted(
@@ -164,9 +163,8 @@ def format_probing_report(report: dict, baseline: dict | None = None) -> str:
         plan_packets = {}
         est_raw = report.get("estimatedLinkDelaysMs") or {}
         est_ctrl = float(report.get("estimatedCtrlDelayMs", 0.0))
-        matrix_rank = int(report.get("matrixRank", 0))
-        num_unknowns = int(report.get("numUnknowns", 0))
-        max_residual = float(report.get("maxResidualMs", 0.0))
+        solved_links = int(report.get("solvedLinks", len(est_raw)))
+        total_links = int(report.get("numLinks", len(est_raw)))
 
     est_delays: dict[tuple[str, str], float] = {}
     for k, v in est_raw.items():
@@ -231,36 +229,47 @@ def format_probing_report(report: dict, baseline: dict | None = None) -> str:
     for pid, _, _, path_nodes, rtt_ms in packet_rows:
         lines.append(f"  Packet {pid}: {' -> '.join(path_nodes)}    RTT{pid} = {rtt_ms:.3f} ms")
 
-    rank_state = "满秩唯一可解" if matrix_rank == num_unknowns and num_unknowns > 0 else "秩亏"
     lines.extend([
         "",
         sep_minor,
         "【输出三：全网单条链路时延解算结果】",
-        f"  方程组满秩校验    : rank = {matrix_rank} / {num_unknowns} ({rank_state})",
-        f"  最大方程残差      : max_residual = {max_residual:.6f} ms",
+        f"  已解算链路数      : {solved_links} / {total_links}",
         f"  ctrl_delay(ONOS, {sc_alias}) = {est_ctrl:.3f} ms",
         "",
     ])
 
-    abs_errors: list[float] = []
     for edge in ordered_edges:
         est_val = est_delays[edge]
-        line = f"  link_delay({edge[0]}, {edge[1]}) = {est_val:.3f} ms"
-        if baseline_delays is not None and edge in baseline_delays:
-            true_val = baseline_delays[edge]
-            err = abs(est_val - true_val)
-            abs_errors.append(err)
-            line += f"    | 基线 = {true_val:.3f} ms | 绝对误差 = {err:.6f} ms"
-        lines.append(line)
-
-    if abs_errors:
-        lines.append("")
-        lines.append(
-            f"  [误差校验汇总] 链路最大绝对误差 = {max(abs_errors):.6f} ms | "
-            f"平均绝对误差 = {sum(abs_errors) / len(abs_errors):.6f} ms"
-        )
+        lines.append(f"  link_delay({edge[0]}, {edge[1]}) = {est_val:.3f} ms")
 
     lines.append(sep_major)
+
+    if baseline_delays is not None:
+        abs_errors: list[float] = []
+        compare_rows: list[str] = []
+        for edge in ordered_edges:
+            if edge not in baseline_delays:
+                continue
+            key_str = f"{edge[0]}-{edge[1]}"
+            true_val = baseline_delays[edge]
+            est_val = est_delays[edge]
+            err = abs(est_val - true_val)
+            abs_errors.append(err)
+            compare_rows.append(
+                f"  {key_str:<9s} | TCLink 真值 = {true_val:6.2f} ms | "
+                f"插件解算 = {est_val:6.3f} ms | 绝对误差 = {err:5.3f} ms"
+            )
+        if compare_rows:
+            lines.append("")
+            lines.append("--- 真机 TCLink 设定时延 vs 插件主动探测解算时延逐边核对 ---")
+            lines.extend(compare_rows)
+            mean_err = sum(abs_errors) / len(abs_errors)
+            max_err = max(abs_errors)
+            lines.append("")
+            lines.append(
+                f"[SUMMARY] 平均绝对误差 (MAE) = {mean_err:.3f} ms | 最大绝对误差 = {max_err:.3f} ms"
+            )
+
     return "\n".join(lines)
 
 
