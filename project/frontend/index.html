@@ -1,0 +1,302 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>SDN 主动时延探测与最短路可视化控制台</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <!-- 顶部状态栏 -->
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-badge">SDN</div>
+      <div>
+        <h1>SDN 链路时延探测与选路控制台</h1>
+        <div class="sub">拓扑生成 · ProbeMeasurer 主动探测 · 应用平面 Dijkstra · 数据流可视化</div>
+      </div>
+    </div>
+
+    <div class="mode-switch" role="group" aria-label="运行模式切换">
+      <button id="btnModeSim" class="active" type="button">离线仿真模式</button>
+      <button id="btnModeOnos" type="button">真机 ONOS 桥接</button>
+    </div>
+
+    <div class="status-pills">
+      <span class="pill"><span id="dotConn" class="dot ok"></span>连通性 <b id="statConn">连通</b></span>
+      <span class="pill">交换机 <b id="statSw">0</b> / 链路 <b id="statEdge">0</b></span>
+      <span class="pill">ONOS 接入 <b id="statSc">—</b></span>
+      <span class="pill"><span id="dotProbe" class="dot warn"></span>探测状态 <b id="statProbe">未探测</b></span>
+    </div>
+  </header>
+
+  <!-- 三栏工作区 -->
+  <main class="workspace">
+    <!-- 左栏：命令行功能集成面板 -->
+    <aside class="sidebar">
+      <!-- 1. 拓扑生成与 ONOS 接入点 -->
+      <section class="card">
+        <h2 class="card-title">
+          <span><span class="step-badge">1</span>拓扑生成与 ONOS 接入</span>
+        </h2>
+
+        <div id="simTopoControls">
+          <div class="field-row">
+            <label for="inputSwitches">交换机数 n</label>
+            <input id="inputSwitches" type="number" min="3" max="30" value="10" />
+          </div>
+          <div class="field-row">
+            <label for="inputExtraProb">补边概率</label>
+            <input id="inputExtraProb" type="number" min="0" max="1" step="0.05" value="0.18" />
+          </div>
+          <div class="field-row">
+            <label for="inputSeed">随机种子</label>
+            <input id="inputSeed" type="text" placeholder="留空表示每次随机" />
+          </div>
+          <button id="btnGenTopo" class="btn primary full" type="button">随机生成 n 台交换机拓扑</button>
+        </div>
+
+        <div id="onosConfigBox" class="onos-config-box hidden">
+          <div class="field-row">
+            <label for="inputOnosUrl">ONOS 地址</label>
+            <input id="inputOnosUrl" type="text" value="http://127.0.0.1:8181" />
+          </div>
+          <div class="field-row">
+            <label for="inputOnosUser">用户名</label>
+            <input id="inputOnosUser" type="text" value="onos" />
+          </div>
+          <div class="field-row">
+            <label for="inputOnosPass">密码</label>
+            <input id="inputOnosPass" type="password" value="rocks" />
+          </div>
+          <button id="btnFetchOnosTopo" class="btn onos full" type="button">拉取真实 ONOS 在线拓扑</button>
+          <div class="hint">真机模式需通过 <code>python3 project/frontend/server.py</code> 启动本页面以代理 ONOS REST。</div>
+        </div>
+
+        <div style="margin-top:10px; padding-top:10px; border-top:1px dashed var(--border);">
+          <div class="field-row">
+            <label for="selectSc">ONOS 接入点</label>
+            <select id="selectSc"></select>
+          </div>
+          <button id="btnPickScMode" class="btn onos full" type="button">在拓扑图上点击指定 ONOS 接入点</button>
+        </div>
+      </section>
+
+      <!-- 2. 链路增删交互控制 -->
+      <section class="card">
+        <h2 class="card-title">
+          <span><span class="step-badge">2</span>拓扑链路交互编辑</span>
+        </h2>
+        <div class="field-row">
+          <label for="inputNewLinkDelay">新链路时延</label>
+          <input id="inputNewLinkDelay" type="number" min="0.5" max="100" step="0.5" placeholder="留空随机 (2~20ms)" />
+        </div>
+        <div class="btn-row">
+          <button id="btnSidebarAddLink" class="btn" type="button">+ 点击两节点增链</button>
+          <button id="btnSidebarDelLink" class="btn danger" type="button">- 点击链路删除</button>
+        </div>
+        <label class="checkbox-row">
+          <input id="chkAutoReprobe" type="checkbox" checked />
+          <span>删除链路后自动触发 ProbeMeasurer 重新探测</span>
+        </label>
+        <div id="editHint" class="hint">
+          提示：点击工具栏「添加链路」后依次点击两台交换机即可连线；点击任意链路选中后可删除（或按 Delete 键）。
+        </div>
+      </section>
+
+      <!-- 3. ProbeMeasurer 主动探测 -->
+      <section class="card">
+        <h2 class="card-title">
+          <span><span class="step-badge">3</span>ProbeMeasurer 主动探测</span>
+        </h2>
+        <div class="field-row">
+          <label for="inputRounds">采样轮数</label>
+          <input id="inputRounds" type="number" min="1" max="15" value="5" />
+        </div>
+        <div class="field-row">
+          <label for="inputJitter">测量抖动 ms</label>
+          <input id="inputJitter" type="number" min="0" max="2" step="0.02" value="0.05" />
+        </div>
+        <button id="btnRunProbe" class="btn primary full" type="button">执行 ProbeMeasurer 发包探测时延</button>
+        <div id="probeHint" class="hint">
+          将从接入点 Sc 构造 BFS 生成树并发送 K = M + 1 个 0x88b5 探测包，通过最小二乘解算全网单跳链路时延。
+        </div>
+      </section>
+
+      <!-- 4. 应用平面 Dijkstra 与发包展示 -->
+      <section class="card">
+        <h2 class="card-title">
+          <span><span class="step-badge">4</span>应用平面 Dijkstra 与发包</span>
+        </h2>
+        <div class="field-row">
+          <label for="selectSrc">源交换机</label>
+          <select id="selectSrc"></select>
+        </div>
+        <div class="field-row">
+          <label for="selectDst">目的交换机</label>
+          <select id="selectDst"></select>
+        </div>
+        <div class="btn-row">
+          <button id="btnPlanRoute" class="btn warn" type="button">Dijkstra 最短路规划</button>
+          <button id="btnSendPacket" class="btn primary" type="button" disabled>沿最短路发包</button>
+        </div>
+        <label class="checkbox-row">
+          <input id="chkShowHopRoute" type="checkbox" checked />
+          <span>同图虚线对比「最少跳数路径」</span>
+        </label>
+        <div id="routeHint" class="hint">
+          请先执行 ProbeMeasurer 探测时延，再进行加权 Dijkstra 最短路径规划并发包展示数据流。
+        </div>
+      </section>
+    </aside>
+
+    <!-- 中栏：交互式 SVG 拓扑画布 + 底部等效 CLI -->
+    <section class="stage-wrap">
+      <div class="canvas-toolbar">
+        <div class="tool-group" role="group" aria-label="画布交互模式">
+          <button id="toolSelect" class="tool-btn active" type="button">选择 / 拖拽</button>
+          <button id="toolAddLink" class="tool-btn" type="button">添加链路</button>
+          <button id="toolDelLink" class="tool-btn" type="button">删除链路</button>
+          <button id="toolPickSc" class="tool-btn" type="button">指定 ONOS 接入点</button>
+        </div>
+
+        <button id="btnDeleteSelected" class="btn danger" type="button" style="display:none;">删除选中链路</button>
+        <button id="btnRelayout" class="btn" type="button">重新排版</button>
+
+        <div class="toolbar-status">
+          <span id="toolbarPrompt">拖拽节点调整布局；点击链路可选中删除</span>
+        </div>
+      </div>
+
+      <div class="stage">
+        <div id="canvasBanner" class="canvas-banner hidden"></div>
+        <svg id="topoSvg" viewBox="0 0 960 620" preserveAspectRatio="xMidYMid meet">
+          <defs>
+            <marker id="arrowRoute" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#f59e0b" />
+            </marker>
+            <filter id="glowPacket" x="-50%" y="-50%" width="200%" height="200%">
+              <feGaussianBlur stdDeviation="3.5" result="blur" />
+              <feMerge>
+                <feMergeNode in="blur" />
+                <feMergeNode in="SourceGraphic" />
+              </feMerge>
+            </filter>
+          </defs>
+          <g id="layerCtrl"></g>
+          <g id="layerEdges"></g>
+          <g id="layerFlow"></g>
+          <g id="layerNodes"></g>
+          <g id="layerPackets"></g>
+        </svg>
+
+        <div class="canvas-legend">
+          <span class="legend-item"><i class="legend-swatch" style="background:var(--onos)"></i>ONOS 控制信道</span>
+          <span class="legend-item"><i class="legend-swatch" style="background:var(--link)"></i>物理链路</span>
+          <span class="legend-item"><i class="legend-swatch" style="background:var(--probe)"></i>探测包回放</span>
+          <span class="legend-item"><i class="legend-swatch" style="background:var(--route)"></i>Dijkstra 最小时延路</span>
+          <span class="legend-item"><i class="legend-swatch" style="background:#94a3b8; border-top:2px dashed #94a3b8; height:0"></i>最少跳数对比路</span>
+        </div>
+      </div>
+
+      <div class="cli-bar">
+        <div class="cli-header">
+          <span>等效命令行集成预览（随界面参数实时同步）</span>
+          <button id="btnCopyCli" class="btn" type="button" style="padding:2px 8px; font-size:11px;">复制命令</button>
+        </div>
+        <pre id="cliPreview" class="cli-code"></pre>
+      </div>
+    </section>
+
+    <!-- 右栏：探测结果 / 数据流追踪 / 日志 -->
+    <aside class="inspector">
+      <div class="tabs">
+        <button class="tab-btn active" data-tab="tabFlow" type="button">路径与数据流</button>
+        <button class="tab-btn" data-tab="tabProbes" type="button">探测包明细</button>
+        <button class="tab-btn" data-tab="tabLinks" type="button">链路时延</button>
+        <button class="tab-btn" data-tab="tabLogs" type="button">执行日志</button>
+      </div>
+
+      <!-- Tab 1: Dijkstra 最短路径与发包数据流 -->
+      <div id="tabFlow" class="tab-pane active">
+        <div id="routeSummaryBox" class="route-summary">
+          <div style="color:var(--muted)">尚未规划最短路径。请先执行 ProbeMeasurer 探测，再点击「Dijkstra 最短路规划」。</div>
+        </div>
+
+        <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:8px;">
+          <strong style="font-size:12px; color:var(--accent);">数据包逐跳转发流向 (Data Flow)</strong>
+          <button id="btnReplayPacket" class="btn" type="button" style="padding:3px 8px; font-size:11px;" disabled>重放动画</button>
+        </div>
+
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th>跳数</th>
+              <th>转发路径 (端口)</th>
+              <th>单跳 ms</th>
+              <th>累计 ms</th>
+            </tr>
+          </thead>
+          <tbody id="flowTableBody">
+            <tr><td colspan="4" style="color:var(--dim); text-align:center; padding:14px;">点击「沿最短路发包」后展示数据包逐跳轨迹</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <!-- Tab 2: ProbeMeasurer 探测包明细 -->
+      <div id="tabProbes" class="tab-pane">
+        <div class="metrics-grid">
+          <div class="metric-box"><div class="k">总发包数 K = M+1</div><div class="v" id="mTotalPkts">—</div></div>
+          <div class="metric-box"><div class="k">控制信道 d_ctrl</div><div class="v" id="mCtrlDelay">—</div></div>
+          <div class="metric-box"><div class="k">方程矩阵秩</div><div class="v" id="mRank">—</div></div>
+          <div class="metric-box"><div class="k">最大解算残差</div><div class="v" id="mResidual">—</div></div>
+        </div>
+        <div class="hint" style="margin:0 0 8px;">点击任意探测包行，即可在拓扑图上高亮并回放该探测包的完整往返路径。</div>
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th>包号</th>
+              <th>类型</th>
+              <th>完整探测路径</th>
+              <th>RTT (ms)</th>
+            </tr>
+          </thead>
+          <tbody id="probeTableBody">
+            <tr><td colspan="4" style="color:var(--dim); text-align:center; padding:14px;">尚未执行 ProbeMeasurer 探测</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <!-- Tab 3: 全网链路时延解算表 -->
+      <div id="tabLinks" class="tab-pane">
+        <div class="hint" style="margin:0 0 8px;">点击链路行可在拓扑图上选中该链路；删除链路后所有时延需重新探测。</div>
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th>链路</th>
+              <th>探测解算 (ms)</th>
+              <th>基线真值 (ms)</th>
+              <th>误差 (ms)</th>
+            </tr>
+          </thead>
+          <tbody id="linkTableBody">
+            <tr><td colspan="4" style="color:var(--dim); text-align:center; padding:14px;">暂无链路数据</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <!-- Tab 4: 操作与 CLI 日志 -->
+      <div id="tabLogs" class="tab-pane">
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
+          <strong style="font-size:12px; color:var(--accent);">控制台操作日志</strong>
+          <button id="btnClearLogs" class="btn" type="button" style="padding:2px 8px; font-size:11px;">清空</button>
+        </div>
+        <ul id="logList" class="log-list"></ul>
+      </div>
+    </aside>
+  </main>
+
+  <script src="sdn-engine.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
